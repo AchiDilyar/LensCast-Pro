@@ -2,6 +2,7 @@ package com.opencode.multilensipcam
 
 enum class WebHttpRoute {
     INDEX,
+    CLEAN_FEED,
     DASHBOARD_BODY_ASSET,
     DASHBOARD_CSS_ASSET,
     DASHBOARD_JS_ASSET,
@@ -31,11 +32,12 @@ object WebHttpRoutes {
     fun resolve(target: String): WebHttpRoute {
         return when {
             target == "/" || target == "/index.html" -> WebHttpRoute.INDEX
+            target == "/clean" || target == "/clean/" -> WebHttpRoute.CLEAN_FEED
             dashboardBodyAssetPattern.matches(target) -> WebHttpRoute.DASHBOARD_BODY_ASSET
             dashboardCssAssetPattern.matches(target) -> WebHttpRoute.DASHBOARD_CSS_ASSET
             dashboardJsAssetPattern.matches(target) -> WebHttpRoute.DASHBOARD_JS_ASSET
             target == "/snapshot.jpg" || target == "/shot.jpg" -> WebHttpRoute.SNAPSHOT
-            target == "/mjpeg" || target == "/video" -> WebHttpRoute.MJPEG
+            target == "/mjpeg" || target == "/video" || target == "/video.mjpeg" -> WebHttpRoute.MJPEG
             target == "/h264" || target == "/video.h264" -> WebHttpRoute.H264
             target == "/audio.aac" -> WebHttpRoute.AUDIO
             target == "/api/state" -> WebHttpRoute.STATE

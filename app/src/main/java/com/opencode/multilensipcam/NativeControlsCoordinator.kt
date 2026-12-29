@@ -71,17 +71,8 @@ object NativeControlsCoordinator {
         binding.qualitySeekBar.progress = StreamControlOptions.qualityOptions.indexOf(request.selectedStreamQuality).coerceAtLeast(0)
         binding.qualityValueText.text = NativeStatusSummaries.formatQuality(request.selectedStreamQuality)
 
-        var selectedZoomRatio = snapshot.selectedZoomRatio
-        if (snapshot.zoomRange != null) {
-            binding.zoomContainer.visibility = View.VISIBLE
-            val zoomRange = snapshot.zoomRange
-            val zoomValue = (selectedZoomRatio ?: zoomRange.lower).coerceIn(zoomRange.lower, zoomRange.upper)
-            selectedZoomRatio = zoomValue
-            binding.zoomSeekBar.progress = NativeControlFormatters.zoomToProgress(zoomRange, zoomValue)
-            binding.zoomValueText.text = NativeControlFormatters.formatZoom(zoomValue, request.isChineseUi)
-        } else {
-            binding.zoomContainer.visibility = View.GONE
-            selectedZoomRatio = null
+        val selectedZoomRatio = snapshot.zoomRange?.let { range ->
+            (snapshot.selectedZoomRatio ?: range.lower).coerceIn(range.lower, range.upper)
         }
 
         var selectedFocusDistance = snapshot.selectedFocusDistance

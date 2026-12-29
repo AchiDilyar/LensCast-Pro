@@ -25,7 +25,7 @@ object NativeControlSurfaceLayout {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-        binding.headerCard.visibility = View.GONE
+        binding.headerCard.visibility = if (isLandscapeStreaming) View.GONE else View.VISIBLE
         binding.quickSettingsBar.visibility = if (isLandscapeStreaming) View.GONE else View.VISIBLE
         if (isLandscapeStreaming) {
             applyLandscapeStreaming(

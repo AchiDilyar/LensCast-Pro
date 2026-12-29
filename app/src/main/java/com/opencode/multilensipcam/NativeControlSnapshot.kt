@@ -52,11 +52,9 @@ object NativeControlSnapshots {
         unlimitedFpsLabel: String
     ): NativeControlSnapshot {
         val selectableSizes = repository.listSelectableSizes(capabilities)
-        val userFpsOptions = repository.listTargetFpsOptions(capabilities).filter { fps -> fps < 60 }
         val resolutionEntries = selectableSizes.map { size ->
             ResolutionEntry(label = repository.sizeLabel(size), size = size, isManual = false)
         } + ResolutionEntry(label = manualResolutionLabel, size = null, isManual = true)
-        val fpsEntries = buildFpsEntries(repository, capabilities, unlimitedFpsLabel)
         val zoomRange = NativeZoomControls.effectiveRange(repository, option, capabilities, allOptions)
         val manualFocusSupported = repository.hasManualFocus(capabilities)
         val exposureRange = capabilities.exposureCompensationRange
@@ -69,6 +67,9 @@ object NativeControlSnapshots {
         val resolvedOutputSize = selectedOutputSize
             ?.takeIf { it in capabilities.outputSizes }
             ?: repository.chooseRecommendedSize(capabilities)
+        val userFpsOptions = repository.listTargetFpsOptions(capabilities, resolvedOutputSize)
+        val fpsEntries = userFpsOptions.map { fps -> FpsEntry("$fps fps", fps, isUnlimited = false) } +
+            FpsEntry(unlimitedFpsLabel, repository.chooseHighestFps(capabilities), isUnlimited = true)
         val resolvedTargetFps = if (!isUnlimitedFpsSelected) {
             selectedTargetFps
                 ?.takeIf { it in userFpsOptions }
@@ -111,23 +112,4 @@ object NativeControlSnapshots {
             showFocusDistance = manualFocusSupported && resolvedFocusMode == FocusMode.MANUAL
         )
     }
-
-    private fun buildFpsEntries(
-        repository: CameraLensRepository,
-        capabilities: CameraCapabilities,
-        unlimitedFpsLabel: String
-    ): List<FpsEntry> {
-        val entries = repository.listTargetFpsOptions(capabilities)
-            .sorted()
-            .filter { fps -> fps < 60 }
-            .map { fps -> FpsEntry(label = "$fps fps", value = fps, isUnlimited = false) }
-            .toMutableList()
-        entries += FpsEntry(
-            label = unlimitedFpsLabel,
-            value = repository.chooseHighestFps(capabilities),
-            isUnlimited = true
-        )
-        return entries
-    }
-
 }

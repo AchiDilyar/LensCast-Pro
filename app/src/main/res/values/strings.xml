@@ -48,9 +48,11 @@
     <string name="ui_network_zh">&#32593;&#32476;</string>
     <string name="ui_stream_urls_hint_en">Stream URLs appear here</string>
     <string name="ui_stream_urls_hint_zh">&#20018;&#27969;&#22320;&#22336;&#20250;&#26174;&#31034;&#22312;&#36825;&#37324;</string>
-    <string name="ui_preset_1080p_30">1080p 30 fps 75%</string>
-    <string name="ui_preset_4k_30">4K 30 fps 60%</string>
-    <string name="ui_preset_720p_60">720p 30 fps 100%</string>
+    <string name="ui_preset_1080p_30">1080p 30 fps\n75%</string>
+    <string name="ui_preset_4k_30">4K 30 fps\n60%</string>
+    <string name="ui_preset_720p_30">720p 30 fps\n100%</string>
+    <string name="ui_preset_720p_60">720p 60 fps\n85%</string>
+    <string name="ui_preset_1080p_60">1080p 60 fps\n75%</string>
     <string name="ui_blackout_mode">Black screen power saving</string>
     <string name="ui_skin_default_en">Default color skin</string>
     <string name="ui_skin_default_zh">&#40664;&#35748;&#37197;&#33394;</string>

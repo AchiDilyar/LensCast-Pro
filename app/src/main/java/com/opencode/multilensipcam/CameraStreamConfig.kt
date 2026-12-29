@@ -40,7 +40,9 @@ object CameraStreamConfigs {
     ): CameraStreamConfig {
         val outputSize = selectedOutputSize ?: repository.chooseRecommendedSize(capabilities)
         val requestedTargetFps = selectedTargetFps ?: repository.chooseRecommendedFps(capabilities)
-        val highSpeedRange = if (!unlimitedFpsSelected && h264Enabled && requestedTargetFps == 60) {
+        // Prefer a regular session so the Web preview remains available alongside RTSP.
+        val regular60 = requestedTargetFps == 60 && outputSize in capabilities.regular60Sizes
+        val highSpeedRange = if (!regular60 && !unlimitedFpsSelected && h264Enabled && requestedTargetFps == 60) {
             repository.chooseHighSpeedVideoFpsRange(capabilities, outputSize, requestedTargetFps)
         } else {
             null
@@ -70,15 +72,13 @@ object CameraStreamConfigs {
             requestedTargetFps
         }
         val highSpeedFallbackReason = when {
-            highSpeedRange != null -> null
+            regular60 || highSpeedRange != null -> null
             selectedTargetFps == null || selectedTargetFps < 60 -> null
             unlimitedFpsSelected -> "unlimited-fps-uses-regular-session"
             !h264Enabled -> "high-speed-video-is-h264-only"
             requestedTargetFps != 60 -> "high-speed-fps-range-unavailable"
             !capabilities.hasConstrainedHighSpeedVideo -> "camera-lacks-constrained-high-speed-video"
-            capabilities.highSpeedVideoFpsRanges.none { (size, ranges) ->
-                size == outputSize && ranges.any { it.lower <= selectedTargetFps && it.upper >= selectedTargetFps }
-            } -> "selected-size-not-high-speed"
+            !repository.supportsHighSpeedVideoFps(capabilities, outputSize, selectedTargetFps) -> "selected-size-not-high-speed"
             else -> "high-speed-fps-range-unavailable"
         }
         return CameraStreamConfig(

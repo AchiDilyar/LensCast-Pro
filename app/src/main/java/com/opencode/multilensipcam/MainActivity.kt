@@ -38,6 +38,7 @@ import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
+    private lateinit var previewZoom: NativePreviewZoom
     private lateinit var cameraManager: CameraManager
     private lateinit var cameraRepository: CameraLensRepository
     private lateinit var cameraScanCache: CameraScanCache
@@ -366,6 +367,7 @@ class MainActivity : AppCompatActivity() {
 
     // Native control binding and compact chip/collapsible renderers.
     private fun bindUi() {
+        previewZoom = NativePreviewZoom(binding, ::dpToPx, ::selectPreviewZoom)
         binding.settingsButton.setOnClickListener { toggleFloatingPanel() }
         binding.previewStage.setOnClickListener {
             if (isLandscapeStreaming() && isPanelOpen) {
@@ -375,9 +377,9 @@ class MainActivity : AppCompatActivity() {
         }
         binding.languageToggleButton.setOnClickListener { toggleLanguage() }
         binding.skinToggleButton.setOnClickListener { toggleSkin() }
-        binding.preset1080p30Button.setOnClickListener { applyStreamPreset(StreamControlOptions.preset1080p30) }
-        binding.preset4k30Button.setOnClickListener { applyStreamPreset(StreamControlOptions.preset4k30) }
-        binding.preset720p60Button.setOnClickListener { applyStreamPreset(StreamControlOptions.preset720p30) }
+        presetButtons().forEach { (button, preset) ->
+            button.setOnClickListener { applyStreamPreset(preset) }
+        }
         binding.blackoutButton.setOnClickListener { enterBlackoutMode() }
         binding.applyManualResolutionButton.setOnClickListener { applyManualResolution() }
         binding.nativeCameraScanButton.setOnClickListener { runNativeCameraScanAsync() }
@@ -434,7 +436,7 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
                 selectedOutputSize = size
-                currentCapabilities?.let { updatePreviewPresentation(size, it.sensorOrientation) }
+                refreshControls(resetCameraSpecificValues = false)
                 updateParameterSummary()
                 if (isStreaming) restartStreaming("Resolution changed")
             }
@@ -491,12 +493,9 @@ class MainActivity : AppCompatActivity() {
 
         binding.zoomSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (suppressUiCallbacks) return
+                if (suppressUiCallbacks || !fromUser) return
                 val range = effectiveZoomRange(selectedOption, currentCapabilities) ?: return
-                selectedZoomRatio = NativeControlFormatters.progressToZoom(range, progress)
-                binding.zoomValueText.text = NativeControlFormatters.formatZoom(selectedZoomRatio, isChineseUi)
-                updateParameterSummary()
-                pushRuntimeControlsIfStreaming()
+                selectPreviewZoom(NativeControlFormatters.progressToZoom(range, progress))
             }
 
             override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
@@ -1211,6 +1210,8 @@ class MainActivity : AppCompatActivity() {
         selectedTargetFps = snapshot.selectedTargetFps
         selectedFocusMode = snapshot.selectedFocusMode
         selectedZoomRatio = result.selectedZoomRatio
+        previewZoom.configure(snapshot.zoomRange, selectedZoomRatio)
+        previewZoom.show(isLandscapeStreaming() && !isPanelOpen)
         selectedFocusDistance = result.selectedFocusDistance
         selectedExposureCompensation = result.selectedExposureCompensation
         selectedTorchEnabled = result.selectedTorchEnabled
@@ -1318,6 +1319,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun presetButtons() = listOf(
+        binding.preset1080p30Button to StreamControlOptions.preset1080p30,
+        binding.preset1080p60Button to StreamControlOptions.preset1080p60,
+        binding.preset720p30Button to StreamControlOptions.preset720p30,
+        binding.preset720p60Button to StreamControlOptions.preset720p60,
+        binding.preset4k30Button to StreamControlOptions.preset4k30
+    )
+
     private fun updatePresetButtonStates(capabilities: CameraCapabilities) {
         val palette = currentPalette()
         val selection = NativePresetChips.Selection(
@@ -1326,36 +1335,12 @@ class MainActivity : AppCompatActivity() {
             streamQuality = selectedStreamQuality,
             unlimitedFpsSelected = isUnlimitedFpsSelected
         )
-        updatePresetChipState(binding.preset1080p30Button, StreamControlOptions.preset1080p30, enabled = true, palette = palette, selection = selection)
-        updatePresetChipState(binding.preset4k30Button, StreamControlOptions.preset4k30, enabled = true, palette = palette, selection = selection)
-        val preset720p30Supported = StreamControlOptions.isPresetSupported(
-            cameraRepository,
-            capabilities,
-            StreamControlOptions.preset720p30
-        )
-        updatePresetChipState(
-            binding.preset720p60Button,
-            StreamControlOptions.preset720p30,
-            enabled = preset720p30Supported,
-            palette = palette,
-            selection = selection
-        )
-    }
-
-    private fun updatePresetChipState(
-        button: TextView,
-        preset: StreamPreset,
-        enabled: Boolean,
-        palette: UiPalette,
-        selection: NativePresetChips.Selection
-    ) {
-        NativePresetChips.update(
-            button = button,
-            preset = preset,
-            enabled = enabled,
-            palette = palette,
-            selection = selection
-        )
+        presetButtons().forEach { (button, preset) ->
+            NativePresetChips.update(
+                button, preset, StreamControlOptions.isPresetSupported(cameraRepository, capabilities, preset),
+                palette, selection
+            )
+        }
     }
 
     private fun updateCapabilityText(option: CameraLensOption, capabilities: CameraCapabilities) {
@@ -1434,6 +1419,14 @@ class MainActivity : AppCompatActivity() {
         updateSessionInfo()
     }
 
+    private fun selectPreviewZoom(ratio: Float) {
+        val range = effectiveZoomRange(selectedOption, currentCapabilities) ?: return
+        val value = ratio.coerceIn(range.lower, range.upper)
+        selectedZoomRatio = value
+        previewZoom.update(value)
+        pushRuntimeControlsIfStreaming()
+    }
+
     private fun effectiveZoomRange(
         option: CameraLensOption?,
         capabilities: CameraCapabilities?
@@ -1468,7 +1461,9 @@ class MainActivity : AppCompatActivity() {
         val option = selectedOption
         val capabilities = currentCapabilities ?: option?.let(cameraRepository::getCapabilities)
         val zoomRange = effectiveZoomRange(option, capabilities)
-        val fpsOptions = capabilities?.let(cameraRepository::listTargetFpsOptions).orEmpty().filter { it < 60 }
+        val fpsOptions = capabilities?.let {
+            cameraRepository.listTargetFpsOptions(it, selectedOutputSize ?: cameraRepository.chooseRecommendedSize(it))
+        }.orEmpty()
         val focusDistanceSupported = selectedFocusMode == FocusMode.MANUAL && capabilities?.let(cameraRepository::hasManualFocus) == true
         val runtimeControls = if (option != null && capabilities != null) {
             resolvedRuntimeControls(option, capabilities)
@@ -1595,6 +1590,7 @@ class MainActivity : AppCompatActivity() {
     ): Boolean {
         val selection = StreamControlOptions.resolveFpsCommand(
             repository = cameraRepository,
+            selectedOutputSize = selectedOutputSize,
             capabilities = capabilities,
             selectedTargetFps = selectedTargetFps,
             unlimitedFpsSelected = isUnlimitedFpsSelected,
@@ -1717,13 +1713,13 @@ class MainActivity : AppCompatActivity() {
                     R.string.ui_apply_custom_resolution_en,
                     R.string.ui_apply_custom_resolution_zh
                 ),
-                preset1080p30 = getString(R.string.ui_preset_1080p_30),
-                preset4k30 = getString(R.string.ui_preset_4k_30),
-                preset720p60 = getString(R.string.ui_preset_720p_60),
                 exposure = localizedText("Exposure", "\u66dd\u5149"),
                 manualResolutionHint = defaultManualResolutionHint()
             )
         )
+        val zoomLabel = localizedString(R.string.ui_zoom_ratio_en, R.string.ui_zoom_ratio_zh)
+        binding.zoomFineButton.contentDescription = zoomLabel
+        binding.zoomSeekBar.contentDescription = zoomLabel
         applyStaticLabelText()
         refreshCameraOptionsPreservingSelection()
         updateCollapsibleBlocks()
@@ -1763,20 +1759,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun presetGroupView(): View? {
-        val presetRow = binding.preset1080p30Button.parent as? View
-        val presetColumn = presetRow?.parent as? View
-        return presetColumn?.parent as? View
+        return binding.actionDock
     }
 
     private fun cardSurfaceViews(): List<View> {
         val cameraCard = binding.cameraSpinner.parent as? View
         val videoCard = ((binding.resolutionSpinner.parent as? View)?.parent as? View)?.parent as? View
         val focusCard = binding.focusModeSpinner.parent as? View
-        val zoomCard = binding.zoomContainer
         val torchCard = binding.torchContainer
         val videoOverlayCard = binding.videoOverlayContainer
         val exposureCard = binding.exposureContainer
-        return listOfNotNull(cameraCard, videoCard, focusCard, zoomCard, torchCard, videoOverlayCard, exposureCard)
+        return listOfNotNull(cameraCard, videoCard, focusCard, torchCard, videoOverlayCard, exposureCard)
     }
 
     private fun refreshSpinnerAdapters() {
@@ -1867,14 +1860,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateLiveOverlay() {
+        previewZoom.show(isLandscapeStreaming() && !isPanelOpen)
         NativeLiveOverlay.apply(
             binding = binding,
             showLiveOverlay = isLandscapeStreaming(),
             liveStatusLine1Text = liveStatusLine1Text(),
             liveStatusLine2Text = liveStatusLine2Text(),
             liveStatusLine1Color = currentPalette().primaryText,
-            liveStatusLine2Color = currentPalette().secondaryText,
-            dpToPx = ::dpToPx
+            liveStatusLine2Color = currentPalette().secondaryText
         )
     }
 
@@ -2104,7 +2097,6 @@ class MainActivity : AppCompatActivity() {
                 binding.qualitySeekBar,
                 binding.focusDistanceSeekBar,
                 binding.videoOverlaySizeSeekBar,
-                binding.zoomSeekBar,
                 binding.exposureSeekBar
             ),
             palette = palette

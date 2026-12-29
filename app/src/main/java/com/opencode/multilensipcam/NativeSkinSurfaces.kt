@@ -32,7 +32,10 @@ object NativeSkinSurfaces {
         binding.stopButton.setBackgroundResource(
             resolveDrawable(R.drawable.bg_button_stop, R.drawable.bg_button_stop_warm, R.drawable.bg_button_stop_mineral)
         )
-        listOf(binding.preset1080p30Button, binding.preset4k30Button, binding.preset720p60Button).forEach { button ->
+        listOf(
+            binding.preset1080p30Button, binding.preset1080p60Button,
+            binding.preset720p30Button, binding.preset720p60Button, binding.preset4k30Button
+        ).forEach { button ->
             button.setBackgroundResource(resolveDrawable(R.drawable.bg_preset_chip, R.drawable.bg_preset_chip_warm, R.drawable.bg_preset_chip_mineral))
         }
         listOf(binding.cameraSpinner, binding.resolutionSpinner, binding.fpsSpinner, binding.focusModeSpinner).forEach { spinner ->

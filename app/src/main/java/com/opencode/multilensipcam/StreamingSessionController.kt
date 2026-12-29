@@ -77,7 +77,12 @@ class StreamingSessionController(
 
         updatePreviewPresentation(config.outputSize, capabilities.sensorOrientation)
         server.start()
-        streamer.start(config, texture)
+        try {
+            streamer.start(config, texture)
+        } catch (_: SecurityException) {
+            stop("Camera permission required")
+            return
+        }
         if (audioEnabledProvider() && audioPermissionGranted()) {
             startAudio()
         }

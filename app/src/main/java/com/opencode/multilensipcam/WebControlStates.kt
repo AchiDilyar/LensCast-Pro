@@ -58,6 +58,9 @@ object WebControlStates {
             manualResolutionWidth = selectedOutputSize?.width,
             manualResolutionHeight = selectedOutputSize?.height,
             fpsOptions = fpsOptions,
+            fps60Resolutions = capabilities?.outputSizes.orEmpty().filter { size ->
+                capabilities != null && 60 in repository.listTargetFpsOptions(capabilities, size)
+            }.map(repository::sizeLabel),
             selectedFps = selectedFps,
             unlimitedFpsSupported = capabilities != null && repository.chooseUnlimitedFpsRange(capabilities) != null,
             unlimitedFpsSelected = unlimitedFpsSelected,
@@ -109,6 +112,7 @@ object WebControlStates {
         manualResolutionWidth: Int?,
         manualResolutionHeight: Int?,
         fpsOptions: List<Int>,
+        fps60Resolutions: List<String>,
         selectedFps: Int?,
         unlimitedFpsSupported: Boolean,
         unlimitedFpsSelected: Boolean,
@@ -158,6 +162,7 @@ object WebControlStates {
             manualResolutionWidth = manualResolutionWidth,
             manualResolutionHeight = manualResolutionHeight,
             fpsOptions = fpsOptions,
+            fps60Resolutions = fps60Resolutions,
             selectedFps = selectedFps,
             unlimitedFpsSupported = unlimitedFpsSupported,
             unlimitedFpsSelected = unlimitedFpsSelected,

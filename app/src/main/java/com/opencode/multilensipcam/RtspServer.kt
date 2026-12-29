@@ -281,7 +281,7 @@ class RtspServer(
             "OPTIONS" -> writeRtspResponse(
                 client,
                 cSeq,
-                extraHeaders = listOf("Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN")
+                extraHeaders = listOf("Public: OPTIONS, DESCRIBE, SETUP, PLAY, GET_PARAMETER, TEARDOWN")
             )
             "DESCRIBE" -> {
                 val body = buildSdp(target)
@@ -302,24 +302,22 @@ class RtspServer(
                     writeRtspResponse(client, cSeq, status = "503 Service Unavailable")
                     return
                 }
-                if (!clients.contains(client)) {
-                    clients += client
-                }
-                client.playing = true
                 client.socket.soTimeout = 0
                 writeRtspResponse(
                     client,
                     cSeq,
                     extraHeaders = listOf(
-                        "Session: ${client.sessionId}",
-                        "RTP-Info: url=${target}/trackID=0;seq=${client.videoSequence};rtptime=0"
+                        "Session: ${client.sessionId}"
                     )
                 )
-                clientCountChanged()
                 if (client.videoSetup) {
                     writeCachedVideoConfig(client)
                 }
+                client.playing = true
+                clients.addIfAbsent(client)
+                clientCountChanged()
             }
+            "GET_PARAMETER" -> writeRtspResponse(client, cSeq, extraHeaders = listOf("Session: ${client.sessionId}"))
             "TEARDOWN" -> {
                 writeRtspResponse(client, cSeq, extraHeaders = listOf("Session: ${client.sessionId}"))
                 removeClient(client)
@@ -339,7 +337,14 @@ class RtspServer(
             writeRtspResponse(client, cSeq, status = "404 Not Found")
             return
         }
-        val channels = parseInterleavedChannels(transport) ?: if (isAudio) 2 to 3 else 0 to 1
+        // FFmpeg often probes UDP first. A 461 lets it retry SETUP over TCP,
+        // whereas accepting UDP and responding with TCP aborts playback.
+        val offer = RtspTransport.tcpOffer(transport)
+        if (offer == null) {
+            writeRtspResponse(client, cSeq, status = "461 Unsupported Transport")
+            return
+        }
+        val channels = parseInterleavedChannels(offer) ?: if (isAudio) 2 to 3 else 0 to 1
         if (isAudio) {
             client.audioRtpChannel = channels.first
             client.audioSetup = true

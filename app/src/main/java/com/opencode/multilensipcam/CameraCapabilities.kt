@@ -7,6 +7,7 @@ data class CameraCapabilities(
     val outputSizes: List<Size>,
     val zoomRatioRange: Range<Float>?,
     val fpsRanges: List<Range<Int>>,
+    val regular60Sizes: Set<Size>,
     val hasConstrainedHighSpeedVideo: Boolean,
     val highSpeedVideoFpsRanges: Map<Size, List<Range<Int>>>,
     val exposureCompensationRange: Range<Int>?,

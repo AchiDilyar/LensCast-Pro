@@ -162,6 +162,7 @@ object WebApiJson {
             put("manualResolutionWidth", state.manualResolutionWidth)
             put("manualResolutionHeight", state.manualResolutionHeight)
             put("fpsOptions", JSONArray(state.fpsOptions))
+            put("fps60Resolutions", JSONArray(state.fps60Resolutions))
             put("selectedFps", state.selectedFps)
             put("unlimitedFpsSupported", state.unlimitedFpsSupported)
             put("unlimitedFpsSelected", state.unlimitedFpsSelected)

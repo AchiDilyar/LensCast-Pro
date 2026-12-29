@@ -26,12 +26,12 @@
         <LinearLayout
             android:id="@+id/headerCard"
             android:layout_width="match_parent"
-            android:layout_height="160dp"
+            android:layout_height="68dp"
             android:gravity="top"
             android:orientation="vertical"
             android:paddingStart="18dp"
             android:paddingTop="18dp"
-            android:paddingEnd="120dp"
+            android:paddingEnd="126dp"
             android:paddingBottom="12dp">
 
             <TextView
@@ -40,13 +40,14 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="@string/ui_controls_zh"
+                android:text="@string/app_name"
                 android:textColor="@color/ui_text_primary"
                 android:textSize="22sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/heroSubtitleText"
+                android:visibility="gone"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
@@ -125,7 +126,7 @@
             android:contentDescription="Open controls"
             android:padding="12dp"
             android:src="@android:drawable/ic_menu_manage"
-            android:tint="@color/ui_text_primary"
+            app:tint="@color/ui_text_primary"
             android:visibility="gone" />
 
         <ImageButton
@@ -139,11 +140,87 @@
             android:contentDescription="@string/ui_blackout_mode"
             android:padding="12dp"
             android:src="@drawable/ic_blackout_mode"
-            android:tint="@color/ui_text_primary"
+            app:tint="@color/ui_text_primary"
             android:visibility="gone" />
 
         <LinearLayout
+            android:id="@+id/zoomContainer"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="72dp"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/zoomFineRow"
+                android:layout_width="300dp"
+                android:layout_height="48dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_zoom_bar"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:visibility="gone">
+
+                <SeekBar
+                    android:id="@+id/zoomSeekBar"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:max="1000"
+                    android:progressBackgroundTint="#60FFFFFF"
+                    android:progressTint="#FFFFD65A"
+                    android:thumbTint="#FFFFD65A" />
+
+                <TextView
+                    android:id="@+id/zoomValueText"
+                    android:layout_width="64dp"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_zoom_bar"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="2dp">
+
+                <LinearLayout
+                    android:id="@+id/zoomStops"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal" />
+
+                <View
+                    android:layout_width="1dp"
+                    android:layout_height="18dp"
+                    android:background="#50FFFFFF" />
+
+                <ImageButton
+                    android:id="@+id/zoomFineButton"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/ui_zoom_ratio_zh"
+                    android:src="@drawable/ic_zoom_fine" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
             android:id="@+id/bottomInfoCard"
+            android:background="@drawable/bg_live_info"
+            android:paddingStart="10dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="6dp"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|start"
@@ -177,6 +254,11 @@
 
         <LinearLayout
             android:id="@+id/liveStatusCard"
+            android:background="@drawable/bg_live_info"
+            android:paddingStart="10dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="6dp"
             android:layout_width="220dp"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|end"
@@ -338,87 +420,48 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                            android:text="@string/ui_recommended_settings_zh"
+                        android:text="@string/ui_recommended_settings_zh"
                         android:textColor="@color/ui_text_secondary"
                         android:textSize="12sp"
                         android:textStyle="bold" />
 
-                    <HorizontalScrollView
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:clipToPadding="false"
-                        android:overScrollMode="never"
-                        android:scrollbars="none">
+                        android:layout_marginTop="6dp"
+                        android:orientation="horizontal">
 
-                        <LinearLayout
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:orientation="horizontal">
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/preset1080p30Button"
+                            style="@style/Widget.MultiLensIpCam.Preset"
+                            android:text="@string/ui_preset_1080p_30" />
 
-                            <com.google.android.material.button.MaterialButton
-                                android:id="@+id/preset1080p30Button"
-                                android:layout_width="wrap_content"
-                                android:layout_height="30dp"
-                                android:background="@drawable/bg_button_primary"
-                                android:insetLeft="0dp"
-                                android:insetTop="0dp"
-                                android:insetRight="0dp"
-                                android:insetBottom="0dp"
-                                android:minHeight="0dp"
-                                android:minWidth="0dp"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:text="1080p 路 30 fps 路 75%"
-                                android:textAllCaps="false"
-                                android:textColor="@color/ui_bg_base"
-                                android:textSize="11sp"
-                                android:textStyle="bold"
-                                app:backgroundTint="@null" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/preset1080p60Button"
+                            style="@style/Widget.MultiLensIpCam.Preset"
+                            android:text="@string/ui_preset_1080p_60" />
+                    </LinearLayout>
 
-                            <com.google.android.material.button.MaterialButton
-                                android:id="@+id/preset720p60Button"
-                                android:layout_width="wrap_content"
-                                android:layout_height="30dp"
-                                android:layout_marginStart="8dp"
-                                android:background="@drawable/bg_preset_chip"
-                                android:insetLeft="0dp"
-                                android:insetTop="0dp"
-                                android:insetRight="0dp"
-                                android:insetBottom="0dp"
-                                android:minHeight="0dp"
-                                android:minWidth="0dp"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:text="720p 路 60 fps"
-                                android:textAllCaps="false"
-                                android:textColor="@color/ui_text_primary"
-                                android:textSize="11sp"
-                                android:textStyle="bold"
-                                app:backgroundTint="@null" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
 
-                            <com.google.android.material.button.MaterialButton
-                                android:id="@+id/preset4k30Button"
-                                android:layout_width="wrap_content"
-                                android:layout_height="30dp"
-                                android:layout_marginStart="8dp"
-                                android:background="@drawable/bg_preset_chip"
-                                android:insetLeft="0dp"
-                                android:insetTop="0dp"
-                                android:insetRight="0dp"
-                                android:insetBottom="0dp"
-                                android:minHeight="0dp"
-                                android:minWidth="0dp"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:text="4K 路 30 fps"
-                                android:textAllCaps="false"
-                                android:textColor="@color/ui_text_primary"
-                                android:textSize="11sp"
-                                android:textStyle="bold"
-                                app:backgroundTint="@null" />
-                        </LinearLayout>
-                    </HorizontalScrollView>
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/preset720p30Button"
+                            style="@style/Widget.MultiLensIpCam.Preset"
+                            android:text="@string/ui_preset_720p_30" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/preset720p60Button"
+                            style="@style/Widget.MultiLensIpCam.Preset"
+                            android:text="@string/ui_preset_720p_60" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/preset4k30Button"
+                            style="@style/Widget.MultiLensIpCam.Preset"
+                            android:text="@string/ui_preset_4k_30" />
+                    </LinearLayout>
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/startButton"
@@ -817,7 +860,7 @@
                             android:layout_height="18dp"
                             android:contentDescription="Far focus"
                             android:src="@drawable/ic_focus_far"
-                            android:tint="@color/ui_text_secondary" />
+                            app:tint="@color/ui_text_secondary" />
 
                         <SeekBar
                             android:id="@+id/focusDistanceSeekBar"
@@ -837,7 +880,7 @@
                             android:layout_marginStart="10dp"
                             android:contentDescription="Near focus"
                             android:src="@drawable/ic_focus_near"
-                            android:tint="@color/ui_text_secondary" />
+                            app:tint="@color/ui_text_secondary" />
                     </LinearLayout>
 
                     <TextView
@@ -853,49 +896,13 @@
                         android:visibility="gone" />
                 </LinearLayout>
 
-                <!-- Zoom and torch controls. -->
+                <!-- Torch and exposure controls. -->
                 <LinearLayout
                     android:id="@+id/exposureLensGrid"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:orientation="vertical">
-
-                    <LinearLayout
-                        android:id="@+id/zoomContainer"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:background="@drawable/bg_card_surface"
-                        android:orientation="vertical"
-                        android:padding="12dp"
-                        android:visibility="gone">
-
-                        <TextView
-                            android:id="@+id/zoomLabel"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:text="@string/ui_zoom_ratio_zh"
-                            android:textColor="@color/ui_text_primary"
-                            android:textSize="13sp"
-                            android:textStyle="bold" />
-
-                        <SeekBar
-                            android:id="@+id/zoomSeekBar"
-                            android:layout_width="match_parent"
-                            android:layout_height="36dp"
-                            android:max="1000"
-                            android:progressTint="@color/ui_accent_soft"
-                            android:progressBackgroundTint="@color/ui_stroke"
-                            android:thumbTint="@color/ui_success" />
-
-                        <TextView
-                            android:id="@+id/zoomValueText"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:text="1.00x"
-                            android:textColor="@color/ui_text_secondary"
-                            android:textSize="11sp" />
-                    </LinearLayout>
 
                     <LinearLayout
                         android:id="@+id/torchContainer"

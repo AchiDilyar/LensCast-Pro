@@ -28,7 +28,8 @@ object StreamControlOptions {
     val preset1080p30 = StreamPreset("1080p 30fps 75%", 1920, 1080, 30, 75)
     val preset4k30 = StreamPreset("4K 30fps 60%", 3840, 2160, 30, 60)
     val preset720p30 = StreamPreset("720p 30fps 100%", 1280, 720, 30, 100)
-    val preset720p60 = preset720p30
+    val preset720p60 = StreamPreset("720p 60fps 85%", 1280, 720, 60, 85)
+    val preset1080p60 = StreamPreset("1080p 60fps 75%", 1920, 1080, 60, 75)
 
     const val defaultQuality = 60
 
@@ -37,7 +38,8 @@ object StreamControlOptions {
             "1080p30" -> preset1080p30
             "4k30" -> preset4k30
             "720p30" -> preset720p30
-            "720p60" -> preset720p30
+            "720p60" -> preset720p60
+            "1080p60" -> preset1080p60
             else -> null
         }
     }
@@ -45,6 +47,7 @@ object StreamControlOptions {
     fun resolveFpsCommand(
         repository: CameraLensRepository,
         capabilities: CameraCapabilities,
+        selectedOutputSize: Size?,
         selectedTargetFps: Int?,
         unlimitedFpsSelected: Boolean,
         requestedFps: Int?,
@@ -53,7 +56,8 @@ object StreamControlOptions {
         var nextTargetFps = selectedTargetFps
         var nextUnlimitedFpsSelected = unlimitedFpsSelected
         var changed = false
-        val userFpsOptions = repository.listTargetFpsOptions(capabilities).filter { fps -> fps < 60 }
+        val outputSize = selectedOutputSize ?: repository.chooseRecommendedSize(capabilities)
+        val userFpsOptions = repository.listTargetFpsOptions(capabilities, outputSize)
         val requestedNearestFps = requestedFps?.let { fps ->
             userFpsOptions.minByOrNull { kotlin.math.abs(it - fps) }
         }
@@ -94,10 +98,9 @@ object StreamControlOptions {
         preset: StreamPreset
     ): Boolean {
         if (preset.fps != 60) return true
-        if (capabilities.fpsRanges.any { it.upper >= 60 }) return true
-        val presetSize = repository.findSupportedOrNearestSize(capabilities, preset.width, preset.height)
-            ?: Size(preset.width, preset.height)
-        return repository.supportsHighSpeedVideoFps(capabilities, presetSize, preset.fps)
+        val presetSize = Size(preset.width, preset.height)
+        return presetSize in capabilities.outputSizes &&
+            preset.fps in repository.listTargetFpsOptions(capabilities, presetSize)
     }
 
     fun resolvePresetSelection(
@@ -107,11 +110,11 @@ object StreamControlOptions {
     ): StreamPresetSelection {
         val outputSize = repository.findSupportedOrNearestSize(capabilities, preset.width, preset.height)
             ?: repository.chooseRecommendedSize(capabilities)
-        val targetFps = if (preset.fps in repository.listTargetFpsOptions(capabilities)) {
+        val targetFps = if (preset.fps in repository.listTargetFpsOptions(capabilities, outputSize)) {
             preset.fps
         } else {
             repository.chooseTargetFpsRange(capabilities, preset.fps)?.upper
-        } ?: repository.listTargetFpsOptions(capabilities).minByOrNull { kotlin.math.abs(it - preset.fps) }
+        } ?: repository.listTargetFpsOptions(capabilities, outputSize).minByOrNull { kotlin.math.abs(it - preset.fps) }
             ?: repository.chooseRecommendedFps(capabilities)
         return StreamPresetSelection(
             outputSize = outputSize,

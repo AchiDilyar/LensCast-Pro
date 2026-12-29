@@ -12,6 +12,7 @@ object NativePaletteApplier {
         palette: UiPalette,
         onAccentTextViews: Set<View>
     ) {
+        if (root.id == R.id.zoomContainer) return
         if (root is TextView) {
             root.setTextColor(if (root in onAccentTextViews) palette.onAccentText else palette.primaryText)
         }

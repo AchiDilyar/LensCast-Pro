@@ -237,6 +237,21 @@ class CameraLensRepository(private val cameraManager: CameraManager) {
             ?.toList()
             .orEmpty()
         val highSpeedVideoFpsRanges = highSpeedVideoFpsRanges(streamMap)
+        // Regular sessions configure both preview and ImageReader. A slower stream can
+        // limit the session even if AE advertises a 60 fps target on this camera.
+        val regular60Sizes = if (streamMap != null && fpsRanges.any { it.upper == 60 }) {
+            commonSizes.filterTo(mutableSetOf()) { size ->
+                val previewNs = runCatching {
+                    streamMap.getOutputMinFrameDuration(SurfaceTexture::class.java, size)
+                }.getOrDefault(0L)
+                val yuvNs = runCatching {
+                    streamMap.getOutputMinFrameDuration(ImageFormat.YUV_420_888, size)
+                }.getOrDefault(0L)
+                FrameRatePolicy.permits60(maxOf(previewNs, yuvNs))
+            }
+        } else {
+            emptySet()
+        }
 
         val exposureCompensationRange = characteristics
             .get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
@@ -279,8 +294,9 @@ class CameraLensRepository(private val cameraManager: CameraManager) {
             outputSizes = commonSizes,
             zoomRatioRange = zoomRatioRange,
             fpsRanges = fpsRanges,
-            hasConstrainedHighSpeedVideo =
-            CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO in requestCapabilities,
+            regular60Sizes = regular60Sizes,
+            hasConstrainedHighSpeedVideo = option.isLogicalSelection && !option.isFrontFacing &&
+                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO in requestCapabilities,
             highSpeedVideoFpsRanges = highSpeedVideoFpsRanges,
             exposureCompensationRange = exposureCompensationRange,
             exposureCompensationStep = exposureStep,
@@ -349,24 +365,13 @@ class CameraLensRepository(private val cameraManager: CameraManager) {
             ?: preferredSize
     }
 
-    fun listTargetFpsOptions(capabilities: CameraCapabilities): List<Int> {
-        val options = capabilities.fpsRanges
-            .map { it.upper }
-            .filter { it in 1..60 }
-            .distinct()
-            .toMutableSet()
-
-        if (capabilities.fpsRanges.any { it.upper >= 60 }) {
-            options += 60
-        }
-        if (
-            capabilities.hasConstrainedHighSpeedVideo &&
-            capabilities.highSpeedVideoFpsRanges.values.flatten().any { it.containsTargetFps(60) }
-        ) {
-            options += 60
-        }
-
-        return if (options.isEmpty()) listOf(15, 20, 30) else options.sorted()
+    fun listTargetFpsOptions(
+        capabilities: CameraCapabilities,
+        size: Size = chooseRecommendedSize(capabilities)
+    ): List<Int> {
+        val supports60 = size in capabilities.regular60Sizes ||
+            supportsHighSpeedVideoFps(capabilities, size, 60)
+        return FrameRatePolicy.options(capabilities.fpsRanges.map { it.upper }, supports60)
     }
 
     fun chooseRecommendedFps(capabilities: CameraCapabilities): Int {
@@ -397,20 +402,11 @@ class CameraLensRepository(private val cameraManager: CameraManager) {
         if (!capabilities.hasConstrainedHighSpeedVideo) {
             return null
         }
-        val ranges = capabilities.highSpeedVideoFpsRanges[size].orEmpty()
-        val fixedRange = ranges.firstOrNull { range ->
-            range.lower == targetFps && range.upper == targetFps
+        // A 30..120 high-speed range isn't a 60 fps mode. Two surfaces (preview
+        // and encoder) require a fixed range for createHighSpeedRequestList.
+        return capabilities.highSpeedVideoFpsRanges[size].orEmpty().firstOrNull {
+            it.lower == targetFps && it.upper == targetFps
         }
-        if (fixedRange != null) {
-            return fixedRange
-        }
-
-        return ranges
-            .filter { range -> range.containsTargetFps(targetFps) }
-            .minWithOrNull(
-                compareBy<Range<Int>> { range -> abs(range.lower - targetFps) }
-                    .thenBy { range -> range.upper }
-            )
     }
 
     fun chooseTargetFpsRange(capabilities: CameraCapabilities, targetFps: Int): Range<Int>? {
@@ -716,10 +712,6 @@ class CameraLensRepository(private val cameraManager: CameraManager) {
     }
 
     private fun rangeLabel(range: Range<Int>): String = "${range.lower}-${range.upper}"
-
-    private fun Range<Int>.containsTargetFps(targetFps: Int): Boolean {
-        return lower <= targetFps && upper >= targetFps
-    }
 
     private fun requestCapabilityLabel(capability: Int): String {
         return when (capability) {

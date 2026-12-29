@@ -39,6 +39,7 @@
 | 类型 | 地址 | 用途 | 状态 |
 | --- | --- | --- | --- |
 | Web 控制台 | `http://<phone-ip>:41737/` | 浏览器控制与预览 | ✅ 支持 |
+| OBS 纯画面 | `http://<phone-ip>:41737/clean` | 等比例显示 MJPEG，无控制台、无音频 | ✅ 支持 |
 | MJPEG | `http://<phone-ip>:41737/video.mjpeg` | 浏览器 / 网页 / 部分 NVR | ✅ 支持 |
 | Snapshot | `http://<phone-ip>:41737/snapshot.jpg` | 保存当前帧 JPEG | ✅ 支持 |
 | AAC Audio | `http://<phone-ip>:41737/audio.aac` | 独立音频流 | ✅ 支持 |
@@ -64,6 +65,25 @@
 5. 选择预设，或手动调整分辨率、帧率和推流质量。
 6. 点击“开始直播”。
 7. 在同一局域网内，用电脑、平板或其他设备打开 App 中显示的 Web 地址。
+
+### 直播变焦和帧率
+
+开始直播后，点横屏预览底部的倍率即可变焦，点右侧的调节按钮可展开滑杆。可选倍率取决于当前镜头向 Camera2 开放的范围。倍率是变焦请求，手机系统决定是否切换到物理长焦镜头。
+
+手机和网页均提供 720p 和 1080p 的 60 fps 预设。先选镜头和分辨率，再查看帧率选项。不支持的 60 fps 预设会置灰。60 fps 是请求值，实际输出受相机、编码器和网络影响。仅支持受限高速模式的设备需要使用后置逻辑相机和 RTSP，该模式不同时输出 MJPEG。
+
+### OBS 接入
+
+让电脑和手机连接到同一个可信局域网，在手机上开始直播。用手机显示的实际 IP 替换下方的 `<phone-ip>`。
+
+| OBS 来源 | 配置 |
+| --- | --- |
+| 媒体（推荐，后置 H.264） | 取消勾选「本地文件」，「输入」填 `rtsp://<phone-ip>:8554/live`，「输入格式」留空，「FFmpeg 选项」填 `rtsp_transport=tcp`。 |
+| 浏览器（仅画面） | 在控制台点击「复制 OBS 网页地址」，或填 `http://<phone-ip>:41737/clean`。宽高设成视频输出尺寸，例如 1920 × 1080。 |
+
+- 需要 60 fps 时，也请将 OBS 的「设置 → 视频」输出帧率设为 60。只用 RTSP 时可关闭控制台，减少手机的 MJPEG 编码负担。
+- 单击控制台「全屏预览」或双击画面进入全屏，按 Esc 退出。「打开纯画面」会打开独立页面。它保持原始比例，不裁切、不额外编码。画幅不匹配时会留黑边。原始 MJPEG 和 H.264 都有压缩。
+- 如需干净画面，请关闭手机的「视频叠加层」。已授予麦克风权限时，RTSP 连接可能自动开启音频。仅需视频时，可不授予麦克风权限。
 
 ## 摄像头扫描说明
 
@@ -124,6 +144,7 @@ LensCast is a local Android network camera app focused on accessing every usable
 | Type | URL | Use case | Status |
 | --- | --- | --- | --- |
 | Web dashboard | `http://<phone-ip>:41737/` | Browser control and preview | ✅ Supported |
+| Clean feed | `http://<phone-ip>:41737/clean` | OBS Browser Source, video only | ✅ Supported |
 | MJPEG | `http://<phone-ip>:41737/video.mjpeg` | Browser / web / some NVRs | ✅ Supported |
 | Snapshot | `http://<phone-ip>:41737/snapshot.jpg` | Save current JPEG frame | ✅ Supported |
 | AAC Audio | `http://<phone-ip>:41737/audio.aac` | Standalone audio stream | ✅ Supported |
@@ -149,6 +170,14 @@ LensCast is a local Android network camera app focused on accessing every usable
 5. Choose a preset or adjust resolution, frame rate, and stream quality manually.
 6. Tap Start live.
 7. Open the Web dashboard URL shown in the app from another device on the same LAN.
+
+### Live zoom, frame rate and OBS
+
+Tap a zoom ratio on the landscape preview or open the slider for fine adjustments. Camera2 determines the available range. A ratio does not guarantee a specific physical lens. Both controls offer 720p60 and 1080p60 presets when supported. The frame rate is a target. Constrained high-speed sessions require a rear logical camera and RTSP and cannot serve MJPEG simultaneously.
+
+- **OBS Media Source** — Start streaming with a rear camera. Uncheck Local File, enter `rtsp://<phone-ip>:8554/live`, leave Input Format empty and set FFmpeg Options to `rtsp_transport=tcp`. RTSP may start audio automatically if microphone permission is granted.
+- **OBS Browser Source** — Copy the OBS URL from the dashboard or use `http://<phone-ip>:41737/clean`. Match the browser dimensions to the stream and turn off Video Overlay. The video-only page fits the existing MJPEG feed without cropping or re-encoding. Both MJPEG and H.264 use lossy compression.
+- Double-click the preview or use Fullscreen to fill the browser screen. Press Esc to return. For 60 fps capture, also set OBS video output to 60 fps.
 
 ## Camera Scanning
 

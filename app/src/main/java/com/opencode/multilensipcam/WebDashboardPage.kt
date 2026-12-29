@@ -144,6 +144,13 @@ object WebDashboardPage {
                   border: 1px solid var(--stroke);
                   aspect-ratio: 16 / 9;
                 }
+                .preview-frame:fullscreen {
+                  margin: 0;
+                  border: 0;
+                  border-radius: 0;
+                  width: 100%;
+                  height: 100%;
+                }
                 .preview-frame img {
                   width: 100%;
                   height: 100%;
@@ -262,7 +269,7 @@ object WebDashboardPage {
                 }
                 .actions {
                   display: grid;
-                  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+                  grid-template-columns: repeat(3, minmax(0, 1fr));
                   gap: 8px;
                   margin-top: 12px;
                 }
@@ -309,11 +316,12 @@ object WebDashboardPage {
                   font-size: 12px;
                 }
                 .top-presets {
-                  display: grid;
-                  grid-template-columns: repeat(3, minmax(0, 1fr));
+                  display: flex;
+                  flex-wrap: wrap;
                   gap: 8px;
                 }
                 .top-presets .button {
+                  flex: 1 1 132px;
                   min-height: 44px;
                   justify-content: center;
                 }
@@ -497,7 +505,7 @@ object WebDashboardPage {
                 @media (max-width: 700px) {
                   .config-grid { grid-template-columns: 1fr; }
                   .video-fields { grid-template-columns: 1fr; }
-                  .top-presets { grid-template-columns: 1fr; }
+                  .top-presets .button { flex-basis: 140px; }
                 }
                 @media (max-width: 420px) {
                   .topbar { display: block; }
@@ -537,11 +545,14 @@ object WebDashboardPage {
                       </div>
                       <span id="streamBadge" class="badge idle" data-i18n="checkingStream">Checking stream...</span>
                     </div>
-                    <div class="preview-frame">
-                      <img id="preview" alt="Live preview">
+                    <div class="preview-frame" id="previewFrame">
+                      <img id="preview" alt="">
                     </div>
                     <div class="actions">
-                      <a class="button primary" href="/mjpeg" target="_blank" rel="noreferrer" data-i18n="openMjpeg">Open MJPEG</a>
+                      <button id="fullscreenButton" class="button primary" type="button" data-i18n="fullscreen">Fullscreen</button>
+                      <a class="button" href="/clean" target="_blank" rel="noreferrer" data-i18n="openClean">Clean feed</a>
+                      <button id="copyCleanButton" class="button" type="button" data-i18n="copyClean">Copy OBS URL</button>
+                      <a class="button" href="/mjpeg" target="_blank" rel="noreferrer" data-i18n="openMjpeg">Open MJPEG</a>
                       <button id="copyH264Button" class="button" type="button" data-i18n="copyH264">Copy RTSP URL</button>
                       <button id="copyAudioButton" class="button" type="button" data-i18n="copyAudio">Copy audio URL</button>
                       <button id="audioOpenButton" class="button" type="button" data-i18n="openAudio">Open audio AAC</button>
@@ -575,6 +586,8 @@ object WebDashboardPage {
                           <button class="button" type="button" data-preset="4k30">4K 30 fps 60%</button>
                           <button class="button" type="button" data-preset="1080p30">1080p 30 fps 75%</button>
                           <button class="button" type="button" data-preset="720p30">720p 30 fps 100%</button>
+                          <button class="button" type="button" data-preset="1080p60">1080p 60 fps 75%</button>
+                          <button class="button" type="button" data-preset="720p60">720p 60 fps 85%</button>
                         </div>
                       </div>
 
@@ -751,6 +764,9 @@ object WebDashboardPage {
                     previewLive: 'Live MJPEG preview from /video.',
                     previewIdle: 'Idle. Use Start streaming while this dashboard remains open.',
                     checkingStream: 'Checking stream...',
+                    fullscreen: 'Fullscreen',
+                    openClean: 'Clean feed',
+                    copyClean: 'Copy OBS URL',
                     openMjpeg: 'Open MJPEG',
                     copyH264: 'Copy RTSP URL',
                     copyAudio: 'Copy audio URL',
@@ -875,6 +891,9 @@ object WebDashboardPage {
                   previewLive: '来自 /video 的 MJPEG 实时画面。',
                   previewIdle: '当前未直播。保持此页面开启后点击开始直播。',
                   checkingStream: '正在检查直播状态...',
+                  fullscreen: '全屏预览',
+                  openClean: '打开纯画面',
+                  copyClean: '复制 OBS 网页地址',
                   openMjpeg: '打开 MJPEG',
                   copyH264: '复制 RTSP 地址',
                   copyAudio: '复制音频地址',
@@ -1034,6 +1053,8 @@ object WebDashboardPage {
                 const presetDefinitions = {
                   '1080p30': { resolution: '1920x1080', fps: 30, quality: 75 },
                   '720p30': { resolution: '1280x720', fps: 30, quality: 100 },
+                  '720p60': { resolution: '1280x720', fps: 60, quality: 85 },
+                  '1080p60': { resolution: '1920x1080', fps: 60, quality: 75 },
                   '4k30': { resolution: '3840x2160', fps: 30, quality: 60 }
                 };
                 const cameraSelect = document.getElementById('cameraSelect');
@@ -1074,6 +1095,8 @@ object WebDashboardPage {
                 const stateBadge = document.getElementById('stateBadge');
                 const versionText = document.getElementById('versionText');
                 const preview = document.getElementById('preview');
+                const previewFrame = document.getElementById('previewFrame');
+                const copyCleanButton = document.getElementById('copyCleanButton');
                 const copyH264Button = document.getElementById('copyH264Button');
                 const copyAudioButton = document.getElementById('copyAudioButton');
                 const audioToggle = document.getElementById('audioToggle');
@@ -1084,7 +1107,7 @@ object WebDashboardPage {
                 const streamingToggleButton = document.getElementById('streamingToggleButton');
                 let applyingRemoteState = false;
                 let controlTimer = null;
-                let previewAttached = false;
+                let previewSession = null;
                 let stopping = false;
                 let starting = false;
                 let openingAudio = false;
@@ -1241,14 +1264,14 @@ object WebDashboardPage {
                   if (mode) element.classList.add(mode);
                 }
 
-                function setPreviewStreaming(streaming) {
-                  if (streaming && !previewAttached) {
+                function setPreviewStreaming(state) {
+                  const next = state.streaming ? state.previewSession : null;
+                  if (next != null && (next !== previewSession || (preview.complete && !preview.naturalWidth))) {
                     preview.src = '/video?preview=' + Date.now();
-                    previewAttached = true;
-                  } else if (!streaming && previewAttached) {
+                  } else if (next == null && previewSession != null) {
                     preview.removeAttribute('src');
-                    previewAttached = false;
                   }
+                  previewSession = next;
                 }
 
                 function setAudioStatus(text, mode) {
@@ -1357,7 +1380,9 @@ object WebDashboardPage {
                     const preset = presetDefinitions[button.dataset.preset || ''];
                     if (!preset) return;
                     const resolutionSupported = stateCache.resolutionOptions.includes(preset.resolution);
-                    const fpsSupported = stateCache.fpsOptions.includes(preset.fps);
+                    const fpsSupported = preset.fps === 60
+                      ? (state.fps60Resolutions || []).includes(preset.resolution)
+                      : stateCache.fpsOptions.includes(preset.fps);
                     const active = state.selectedResolution === preset.resolution &&
                       Number(state.selectedFps) === preset.fps &&
                       Number(state.qualityValue) === preset.quality &&
@@ -1457,6 +1482,22 @@ object WebDashboardPage {
                     document.body.removeChild(input);
                   }
                   return ok;
+                }
+
+                async function toggleFullscreen() {
+                  if (document.fullscreenElement) {
+                    await document.exitFullscreen();
+                  } else if (document.fullscreenEnabled) {
+                    await previewFrame.requestFullscreen().catch(() => window.location.assign('/clean'));
+                  } else {
+                    window.location.assign('/clean');
+                  }
+                }
+
+                async function copyCleanUrl() {
+                  const ok = await copyText(window.location.origin + '/clean');
+                  copyCleanButton.textContent = ok ? t('copied') : t('copyFailed');
+                  window.setTimeout(() => { copyCleanButton.textContent = t('copyClean'); }, 1200);
                 }
 
                 async function copyH264Url() {
@@ -1787,6 +1828,9 @@ object WebDashboardPage {
                   presetButtons.forEach(button => {
                     button.addEventListener('click', () => applyPreset(button.dataset.preset || '1080p30'));
                   });
+                  document.getElementById('fullscreenButton').addEventListener('click', toggleFullscreen);
+                  previewFrame.addEventListener('dblclick', toggleFullscreen);
+                  copyCleanButton.addEventListener('click', copyCleanUrl);
                   copyH264Button.addEventListener('click', copyH264Url);
                   copyAudioButton.addEventListener('click', copyAudioUrl);
                   audioOpenButton.addEventListener('click', toggleAudioStream);
@@ -1913,7 +1957,7 @@ object WebDashboardPage {
                     streamingToggleButton.textContent = starting ? t('starting') : (stopping ? t('stopping') : (state.streaming ? t('stopStreaming') : t('startStreaming')));
                     streamingToggleButton.classList.toggle('primary', !state.streaming);
                     streamingToggleButton.classList.toggle('danger', !!state.streaming);
-                    setPreviewStreaming(!!state.streaming);
+                    setPreviewStreaming(state);
                     updateAudioState(state);
 
                     zoomSlider.disabled = !state.zoomSupported;

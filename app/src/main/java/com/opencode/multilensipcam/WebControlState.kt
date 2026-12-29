@@ -14,6 +14,7 @@ data class WebControlState(
     val manualResolutionWidth: Int?,
     val manualResolutionHeight: Int?,
     val fpsOptions: List<Int>,
+    val fps60Resolutions: List<String>,
     val selectedFps: Int?,
     val unlimitedFpsSupported: Boolean,
     val unlimitedFpsSelected: Boolean,

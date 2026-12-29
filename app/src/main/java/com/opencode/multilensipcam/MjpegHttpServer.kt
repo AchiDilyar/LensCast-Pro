@@ -30,6 +30,7 @@ class MjpegHttpServer(
     private val h264ClientCountChanged: () -> Unit = {}
 ) {
     private val running = AtomicBoolean(false)
+    @Volatile private var previewSession = SystemClock.elapsedRealtime()
     private val clients = CopyOnWriteArrayList<Socket>()
     private val mediaStreams = WebMediaStreamBroker(
         snapshotCacheRoot = snapshotCacheRoot,
@@ -111,6 +112,7 @@ class MjpegHttpServer(
 
     fun closeActiveStreams() {
         mediaStreams.closeActiveStreamClientsAndFrames()
+        previewSession = SystemClock.elapsedRealtime()
     }
 
     fun closeAudioStreams() {
@@ -206,6 +208,9 @@ class MjpegHttpServer(
 
             when (route) {
                 WebHttpRoute.INDEX -> writeIndex(diagnosticOutput())
+                WebHttpRoute.CLEAN_FEED -> WebHttpResponses.writeText(
+                    diagnosticOutput(), WebCleanFeedPage.html, "text/html; charset=utf-8"
+                )
                 WebHttpRoute.DASHBOARD_BODY_ASSET -> writeDashboardBodyAsset(diagnosticOutput(), target)
                 WebHttpRoute.DASHBOARD_CSS_ASSET -> writeDashboardCssAsset(diagnosticOutput(), target)
                 WebHttpRoute.DASHBOARD_JS_ASSET -> writeDashboardJsAsset(diagnosticOutput(), target)
@@ -222,7 +227,7 @@ class MjpegHttpServer(
                     streamRequest = true
                     mediaStreams.writeAudio(socket, audioRequestHandler, query["wait"] == "1")
                 }
-                WebHttpRoute.STATE -> controlResponses.writeState(diagnosticOutput())
+                WebHttpRoute.STATE -> controlResponses.writeState(diagnosticOutput(), previewSession)
                 WebHttpRoute.DEBUG_STREAM -> writeDebugStream(diagnosticOutput())
                 WebHttpRoute.DEBUG_DIAGNOSTICS -> writeDiagnostics(diagnosticOutput())
                 WebHttpRoute.DEBUG_CAMERAS -> cameraDebugResponses.writeDebugCameras(diagnosticOutput())

@@ -128,6 +128,11 @@ class CameraOpenProbe(private val cameraManager: CameraManager) {
                     },
                     handler
                 )
+            } catch (denied: SecurityException) {
+                events += "permission-denied"
+                return buildResult(
+                    request, startedAtMs, characteristicsReadable, false, false, false, 0, events, errorLabel(denied)
+                )
             } catch (throwable: Throwable) {
                 error = errorLabel(throwable)
                 return buildResult(

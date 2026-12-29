@@ -101,7 +101,13 @@ class CameraStreamer(
         )
         encodeExecutor = Executors.newSingleThreadExecutor()
         if (!config.option.isFrontFacing && config.h264Enabled) {
-            startVideoEncoder(config)
+            try {
+                startVideoEncoder(config)
+            } catch (error: Exception) {
+                stopVideoEncoder()
+                currentConfig = config.copy(h264Enabled = false, highSpeedVideoEnabled = false)
+                onStatus("H.264 unavailable: ${error.message}. Continuing with MJPEG")
+            }
         } else if (config.h264Enabled) {
             onStatus("H.264 unavailable for front camera")
         } else {
@@ -239,30 +245,36 @@ class CameraStreamer(
         }
 
         onStatus("Opening ${config.option.label} at ${previewWidth}x${previewHeight} (${activeMjpegPipeline.label})")
-        cameraManager.openCamera(
-            config.option.logicalCameraId,
-            object : CameraDevice.StateCallback() {
-                override fun onOpened(camera: CameraDevice) {
-                    if (!isCurrentStreamGeneration(generation)) {
-                        camera.close()
-                        return
+        try {
+            cameraManager.openCamera(
+                config.option.logicalCameraId,
+                object : CameraDevice.StateCallback() {
+                    override fun onOpened(camera: CameraDevice) {
+                        if (!isCurrentStreamGeneration(generation)) {
+                            camera.close()
+                            return
+                        }
+                        cameraDevice = camera
+                        createSession(camera, config.option, previewSurface, generation)
                     }
-                    cameraDevice = camera
-                    createSession(camera, config.option, previewSurface, generation)
-                }
 
-                override fun onDisconnected(camera: CameraDevice) {
-                    onStatus("Camera disconnected")
-                    camera.close()
-                }
+                    override fun onDisconnected(camera: CameraDevice) {
+                        onStatus("Camera disconnected")
+                        camera.close()
+                    }
 
-                override fun onError(camera: CameraDevice, error: Int) {
-                    onStatus("Camera error: $error")
-                    camera.close()
-                }
-            },
-            backgroundHandler
-        )
+                    override fun onError(camera: CameraDevice, error: Int) {
+                        onStatus("Camera error: $error")
+                        camera.close()
+                    }
+                },
+                backgroundHandler
+            )
+        } catch (denied: SecurityException) {
+            previewSurface.release()
+            stop()
+            throw denied
+        }
     }
 
     fun stop() {
@@ -337,6 +349,7 @@ class CameraStreamer(
         exposureCompensation: Int,
         torchEnabled: Boolean
     ) {
+        val previousQuality = currentConfig?.streamQuality
         currentConfig = currentConfig?.copy(
             jpegQuality = streamQuality,
             streamQuality = streamQuality,
@@ -346,7 +359,7 @@ class CameraStreamer(
             exposureCompensation = exposureCompensation,
             torchEnabled = torchEnabled
         )
-        currentConfig?.let(::updateVideoEncoderBitrate)
+        if (previousQuality != streamQuality) currentConfig?.let(::updateVideoEncoderBitrate)
         backgroundHandler?.post { rebuildRepeatingRequest() }
     }
 
@@ -1333,16 +1346,13 @@ class CameraStreamer(
             setInteger(MediaFormat.KEY_FRAME_RATE, config.targetFps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
-            }
         }
 
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        videoEncoder = codec
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         encoderInputSurface = codec.createInputSurface()
         codec.start()
-        videoEncoder = codec
         encoderRunning.set(true)
         encoderDrainExecutor = Executors.newSingleThreadExecutor().also { executor ->
             executor.execute { drainVideoEncoder(codec) }
@@ -1379,6 +1389,9 @@ class CameraStreamer(
 
     private fun drainVideoEncoder(codec: MediaCodec) {
         val bufferInfo = MediaCodec.BufferInfo()
+        // Some AVC encoders reject KEY_PREPEND_HEADER_TO_SYNC_FRAMES during configure.
+        // Keep the current SPS/PPS here so a viewer can join at any key frame.
+        var headers: ByteArray? = null
         while (encoderRunning.get()) {
             val index = try {
                 codec.dequeueOutputBuffer(bufferInfo, 20_000)
@@ -1391,6 +1404,7 @@ class CameraStreamer(
                 index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val codecConfig = buildCodecConfig(codec.outputFormat)
                     if (codecConfig != null) {
+                        headers = codecConfig
                         onH264AccessUnit(
                             H264AccessUnit(
                                 bytes = codecConfig,
@@ -1414,9 +1428,14 @@ class CameraStreamer(
                         val isKeyFrame =
                             (bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                         if (annexB.isNotEmpty()) {
+                            if (isCodecConfig) headers = annexB
+                            val prefix = headers
+                            val payload = if (isKeyFrame && !isCodecConfig && prefix != null &&
+                                !annexB.startsWithBytes(prefix)
+                            ) prefix + annexB else annexB
                             onH264AccessUnit(
                                 H264AccessUnit(
-                                    bytes = annexB,
+                                    bytes = payload,
                                     isKeyFrame = isKeyFrame,
                                     isCodecConfig = isCodecConfig
                                 )
@@ -1428,6 +1447,9 @@ class CameraStreamer(
             }
         }
     }
+
+    private fun ByteArray.startsWithBytes(prefix: ByteArray): Boolean =
+        size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
 
     private fun buildCodecConfig(format: MediaFormat): ByteArray? {
         val csd0 = format.getByteBuffer("csd-0")?.let { byteBufferToArray(it) }

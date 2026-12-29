@@ -14,9 +14,6 @@ object NativeLanguageTexts {
         val startStreaming: String,
         val stopStreaming: String,
         val applyManualResolution: String,
-        val preset1080p30: String,
-        val preset4k30: String,
-        val preset720p60: String,
         val exposure: String,
         val manualResolutionHint: String
     )
@@ -38,9 +35,6 @@ object NativeLanguageTexts {
         binding.startButton.text = labels.startStreaming
         binding.stopButton.text = labels.stopStreaming
         binding.applyManualResolutionButton.text = labels.applyManualResolution
-        binding.preset1080p30Button.text = labels.preset1080p30
-        binding.preset4k30Button.text = labels.preset4k30
-        binding.preset720p60Button.text = labels.preset720p60
         binding.exposureLabel.text = labels.exposure
         binding.manualResolutionHintText.text = labels.manualResolutionHint
     }
