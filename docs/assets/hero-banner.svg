@@ -2,7 +2,7 @@
      width="1200" height="340" viewBox="0 0 1200 340"
      role="img" aria-labelledby="hero-title hero-desc">
   <title id="hero-title">全镜直播Pro · LensCast Pro — 免费开源手机无线摄像头，零水印直连 OBS</title>
-  <desc id="hero-desc">Obsidian studio hero banner for LensCast Pro v1.0.2 featuring a multi-lens camera optic, Hasselblad Amber indicator, zoom scale from 0.6x to 10x, and consumer highlights: free open-source, zero forced watermark, up to 4K 120fps, and low-latency OBS / RTSP support with RTCP A/V sync.</desc>
+  <desc id="hero-desc">Obsidian studio hero banner for LensCast Pro v1.0.3 featuring a multi-lens camera optic, Hasselblad Amber indicator, smooth animated zoom scale from 0.6x to 10x, and consumer highlights: free open-source, zero forced watermark, up to 4K 120fps, and low-latency OBS / RTSP support with RTCP A/V sync.</desc>
 
   <defs>
     <radialGradient id="bgGlow" cx="76%" cy="46%" r="55%">
@@ -83,7 +83,7 @@
     <!-- Consumer Metadata Pills -->
     <g id="meta-pills" transform="translate(62 266)" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', sans-serif" font-size="17" font-weight="600">
       <rect x="0" y="0" width="90" height="36" rx="8" fill="#1D1510" stroke="#FF8A1F" stroke-opacity="0.55" stroke-width="1"/>
-      <text x="45" y="24" text-anchor="middle" fill="#FF8A1F" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">v1.0.2</text>
+      <text x="45" y="24" text-anchor="middle" fill="#FF8A1F" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">v1.0.3</text>
 
       <rect x="104" y="0" width="164" height="36" rx="8" fill="#141419" stroke="#292932" stroke-width="1"/>
       <text x="186" y="24" text-anchor="middle" fill="#DCDCE4">零水印 · ~5 MB</text>

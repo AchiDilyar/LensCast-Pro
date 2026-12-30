@@ -1,7 +1,18 @@
 package com.opencode.multilensipcam
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.util.Range
 import android.view.Gravity
 import android.view.MotionEvent
@@ -11,8 +22,8 @@ import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import com.opencode.multilensipcam.databinding.ActivityMainBinding
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -26,9 +37,11 @@ class NativePreviewZoom(
     private val context = binding.root.context
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val row = binding.zoomContainer
+    private val capsuleDrawable = SlidingZoomCapsuleDrawable(context, dp(36).toFloat())
     private val amber = 0xFFFF8A1F.toInt()
     private val textPrimary = 0xFFF5F5F7.toInt()
     private val spinInterpolator = DecelerateInterpolator()
+    private val zoomInterpolator = DecelerateInterpolator(1.6f)
 
     private var range: Range<Float>? = null
     private var isFrontFacing = false
@@ -43,15 +56,31 @@ class NativePreviewZoom(
     private var multiTouch = false
     private var evDragging = false
     private var dialOpen = false
+    private var zoomAnimator: ValueAnimator? = null
+    private var animatingTargetStop: Float? = null
+    private var indicatorAnimator: ValueAnimator? = null
+    private var indicatorTargetStop: Float? = null
+    private var indicatorInitialized = false
+    private var isApplyingAnimationFrame = false
     private val detentTracker = ZoomDetentTracker()
 
     private val dismiss = Runnable { showDial(false) }
 
     // Two-finger pinch smoothly zooms WITHOUT opening the wheel (updates live merged stop readout).
     private val pinch = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+            val wasAnimating = zoomAnimator != null || animatingTargetStop != null
+            cancelZoomAnimation()
+            if (wasAnimating) {
+                update(ratio)
+            }
+            return true
+        }
+
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             val limits = range ?: return false
             if (limits.upper <= limits.lower) return false
+            cancelZoomAnimation()
             onDismissOverlay()
             binding.focusExposureOverlay.hideOverlay()
             select((ratio * detector.scaleFactor).coerceIn(limits.lower, limits.upper))
@@ -62,6 +91,25 @@ class NativePreviewZoom(
     init {
         binding.viewfinder.isMotionEventSplittingEnabled = false
         binding.zoomDial.setOnTouchListener(::touch)
+        row.background = capsuleDrawable
+        row.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val sizeChanged = (right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)
+            if (sizeChanged && indicatorAnimator?.isRunning == true) {
+                cancelIndicatorAnimation()
+            }
+            if (indicatorAnimator?.isRunning != true) {
+                snapIndicatorToSelectedButton()
+            }
+        }
+        row.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+
+            override fun onViewDetachedFromWindow(v: View) {
+                row.removeCallbacks(dismiss)
+                cancelZoomAnimation()
+                cancelIndicatorAnimation()
+            }
+        })
     }
 
     fun setEdge(edge: DialEdge) {
@@ -96,6 +144,7 @@ class NativePreviewZoom(
         }
         val stopsChanged = cappedRange != range || this.isFrontFacing != isFrontFacing
         if (stopsChanged) {
+            cancelZoomAnimation()
             showDial(false)
             range = cappedRange
             this.isFrontFacing = isFrontFacing
@@ -116,6 +165,7 @@ class NativePreviewZoom(
     }
 
     private fun rebuildStopButtons() {
+        resetIndicator()
         row.removeAllViews()
         if (currentStops.isEmpty()) {
             row.visibility = View.GONE
@@ -145,14 +195,14 @@ class NativePreviewZoom(
                 setBackgroundResource(R.drawable.bg_zoom_stop)
                 isFocusable = true
                 tag = stop
-                // Single-tap ALWAYS snaps cleanly to stop and NEVER opens ZoomDialView.
+                // Single-tap smoothly glides to the selected stop and NEVER opens ZoomDialView.
                 setOnClickListener {
                     val shouldHaptic = PreviewZoom.shouldTriggerStopHaptic(ratio, stop)
                     onDismissOverlay()
                     if (shouldHaptic) {
                         HapticFeedbackHelper.performZoomStopClick(context, this)
                     }
-                    select(stop)
+                    animateToStop(stop)
                 }
                 setOnTouchListener(::touch)
             }
@@ -171,35 +221,268 @@ class NativePreviewZoom(
 
     fun show(visible: Boolean) {
         controlsVisible = visible
-        if (!visible) showDial(false)
+        if (!visible) {
+            cancelZoomAnimation()
+            cancelIndicatorAnimation()
+            showDial(false)
+        }
         update(ratio)
     }
 
     fun update(value: Float) {
+        if (!isApplyingAnimationFrame) {
+            cancelZoomAnimation()
+        }
         ratio = value
-        val activeStop = activeStopForRatio(currentStops, ratio)
+        renderStopButtons(indicatorDurationMs = PINCH_INDICATOR_DURATION_MS)
+        binding.zoomDial.render(ratio, dialOpen)
+    }
+
+    private fun renderStopButtons(indicatorDurationMs: Long) {
+        val states = resolveButtonDisplay(currentStops, ratio, animatingTargetStop)
+        var selectedButton: TextView? = null
+        var selectedStop: Float? = null
         for (i in 0 until row.childCount) {
             val button = row.getChildAt(i) as TextView
             val stop = button.tag as Float
-            val selected = activeStop != null && abs(stop - activeStop) < 0.0001f
+            val state = states.firstOrNull { abs(it.stop - stop) < 0.0001f }
+            val selected = state?.selected == true
             button.isSelected = selected
             if (selected) {
-                button.text = formatCompactZoom(ratio, withSuffix = true)
+                selectedButton = button
+                selectedStop = stop
+                button.text = state?.label ?: formatCompactZoom(ratio, withSuffix = true)
                 button.setTextColor(amber)
             } else {
-                button.text = formatCompactZoom(stop, withSuffix = false)
+                button.text = state?.label ?: formatCompactZoom(stop, withSuffix = false)
                 button.setTextColor(textPrimary)
             }
         }
         // Mutual exclusion: hide stop capsule while the arc dial is expanded.
+        val wasVisible = row.visibility == View.VISIBLE
         val showCapsule = controlsVisible && !dialOpen && row.childCount > 0
         row.visibility = if (showCapsule) View.VISIBLE else View.GONE
-        binding.zoomDial.render(ratio, dialOpen)
+        syncIndicator(
+            selectedButton = selectedButton,
+            selectedStop = selectedStop,
+            animate = wasVisible && showCapsule,
+            durationMs = indicatorDurationMs
+        )
     }
 
     private fun canZoom(): Boolean {
         val limits = range ?: return false
         return limits.upper > limits.lower
+    }
+
+    private fun cancelZoomAnimation() {
+        animatingTargetStop = null
+        val animator = zoomAnimator ?: return
+        zoomAnimator = null
+        animator.cancel()
+    }
+
+    private fun cancelIndicatorAnimation() {
+        val animator = indicatorAnimator ?: return
+        indicatorAnimator = null
+        animator.cancel()
+    }
+
+    private fun resetIndicator() {
+        cancelIndicatorAnimation()
+        indicatorTargetStop = null
+        indicatorInitialized = false
+        capsuleDrawable.hideIndicator()
+        row.invalidate()
+    }
+
+    private fun findSelectedButton(): TextView? {
+        for (i in 0 until row.childCount) {
+            val button = row.getChildAt(i) as? TextView ?: continue
+            if (button.isSelected) return button
+        }
+        return null
+    }
+
+    private fun snapIndicatorToSelectedButton() {
+        val button = findSelectedButton()
+        if (button == null || button.width <= 0 || button.height <= 0) {
+            capsuleDrawable.hideIndicator()
+            indicatorInitialized = false
+            row.invalidate()
+            return
+        }
+        val cx = button.left + button.width / 2f
+        val cy = button.top + button.height / 2f
+        val diameter = minOf(button.width, button.height).toFloat()
+        capsuleDrawable.setIndicator(cx, cy, diameter)
+        indicatorTargetStop = button.tag as? Float
+        indicatorInitialized = true
+        row.invalidate()
+    }
+
+    private fun syncIndicator(
+        selectedButton: TextView?,
+        selectedStop: Float?,
+        animate: Boolean,
+        durationMs: Long
+    ) {
+        if (selectedButton == null || selectedStop == null) {
+            resetIndicator()
+            return
+        }
+        if (selectedButton.width <= 0 || selectedButton.height <= 0) {
+            cancelIndicatorAnimation()
+            indicatorTargetStop = selectedStop
+            indicatorInitialized = false
+            capsuleDrawable.hideIndicator()
+            row.invalidate()
+            return
+        }
+
+        val targetX = selectedButton.left + selectedButton.width / 2f
+        val targetY = selectedButton.top + selectedButton.height / 2f
+        val diameter = minOf(selectedButton.width, selectedButton.height).toFloat()
+        val sameTarget = indicatorTargetStop != null && abs(indicatorTargetStop!! - selectedStop) < 0.0001f
+
+        if (!animate || !indicatorInitialized || !capsuleDrawable.hasPosition()) {
+            cancelIndicatorAnimation()
+            capsuleDrawable.setIndicator(targetX, targetY, diameter)
+            indicatorTargetStop = selectedStop
+            indicatorInitialized = true
+            row.invalidate()
+            return
+        }
+
+        if (sameTarget) {
+            if (indicatorAnimator?.isRunning != true) {
+                capsuleDrawable.setIndicator(targetX, targetY, diameter)
+                row.invalidate()
+            }
+            return
+        }
+
+        val startX = capsuleDrawable.indicatorX
+        val startY = capsuleDrawable.indicatorY
+        cancelIndicatorAnimation()
+        indicatorTargetStop = selectedStop
+
+        if (durationMs <= 0L || (abs(targetX - startX) < 0.5f && abs(targetY - startY) < 0.5f)) {
+            capsuleDrawable.setIndicator(targetX, targetY, diameter)
+            row.invalidate()
+            return
+        }
+
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = zoomInterpolator
+            addUpdateListener { anim ->
+                if (indicatorAnimator !== anim) return@addUpdateListener
+                val fraction = anim.animatedValue as Float
+                capsuleDrawable.setIndicator(
+                    x = startX + (targetX - startX) * fraction,
+                    y = startY + (targetY - startY) * fraction,
+                    diameter = diameter
+                )
+                row.invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    if (indicatorAnimator === animation) {
+                        indicatorAnimator = null
+                    }
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (indicatorAnimator === animation) {
+                        indicatorAnimator = null
+                    }
+                }
+            })
+        }
+        indicatorAnimator = animator
+        animator.start()
+    }
+
+    private fun animateToStop(targetStop: Float) {
+        val limits = range
+        val clampedTarget = if (limits != null && limits.upper >= limits.lower) {
+            targetStop.coerceIn(limits.lower, limits.upper)
+        } else {
+            targetStop
+        }
+        val wasAnimating = zoomAnimator != null || animatingTargetStop != null
+        cancelZoomAnimation()
+        val startRatio = ratio
+        if (abs(startRatio - clampedTarget) < 0.005f) {
+            if (wasAnimating) {
+                select(clampedTarget)
+                detentTracker.reset(clampedTarget)
+            }
+            return
+        }
+        val durationMs = PreviewZoom.transitionDurationMs(startRatio, clampedTarget)
+        if (durationMs <= 0L) {
+            select(clampedTarget)
+            return
+        }
+        animatingTargetStop = targetStop
+        renderStopButtons(indicatorDurationMs = durationMs)
+        var cancelled = false
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = zoomInterpolator
+            addUpdateListener { anim ->
+                if (cancelled || zoomAnimator !== anim) return@addUpdateListener
+                val activeLimits = range
+                val fraction = anim.animatedValue as Float
+                val interpolated = PreviewZoom.interpolateZoom(startRatio, clampedTarget, fraction)
+                val next = if (activeLimits != null && activeLimits.upper >= activeLimits.lower) {
+                    interpolated.coerceIn(activeLimits.lower, activeLimits.upper)
+                } else {
+                    interpolated
+                }
+                applyAnimatedZoom(next)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                    if (zoomAnimator === animation) {
+                        zoomAnimator = null
+                        animatingTargetStop = null
+                    }
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    val wasActive = zoomAnimator === animation
+                    if (wasActive) {
+                        zoomAnimator = null
+                        animatingTargetStop = null
+                    }
+                    if (!cancelled && wasActive) {
+                        val activeLimits = range
+                        val finalTarget = if (activeLimits != null && activeLimits.upper >= activeLimits.lower) {
+                            clampedTarget.coerceIn(activeLimits.lower, activeLimits.upper)
+                        } else {
+                            clampedTarget
+                        }
+                        applyAnimatedZoom(finalTarget)
+                        detentTracker.reset(finalTarget)
+                    }
+                }
+            })
+        }
+        zoomAnimator = animator
+        animator.start()
+    }
+
+    private fun applyAnimatedZoom(value: Float) {
+        isApplyingAnimationFrame = true
+        try {
+            select(value)
+        } finally {
+            isApplyingAnimationFrame = false
+        }
     }
 
     private fun showDial(open: Boolean) {
@@ -292,6 +575,13 @@ class NativePreviewZoom(
                     val axisMatched = primaryAbs > slop && primaryAbs >= crossAbs
 
                     if (dragging || axisMatched) {
+                        if (!dragging && zoomAnimator != null) {
+                            cancelZoomAnimation()
+                            downRatio = ratio
+                            detentTracker.reset(downRatio)
+                        } else {
+                            cancelZoomAnimation()
+                        }
                         // Physical wheel-rim rolling matching ZoomDialView 1:1 across all 4 edges:
                         // BOTTOM: drag LEFT  -> zoom IN
                         // RIGHT:  drag DOWN  -> zoom IN
@@ -349,18 +639,132 @@ class NativePreviewZoom(
         return true
     }
 
+    internal data class ZoomStopButtonState(
+        val stop: Float,
+        val selected: Boolean,
+        val label: String
+    )
+
+    private class SlidingZoomCapsuleDrawable(
+        context: Context,
+        defaultIndicatorDiameterPx: Float
+    ) : Drawable() {
+        private val strokeWidthPx = context.resources.displayMetrics.density
+        private val pillRect = RectF()
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = strokeWidthPx
+            color = 0x2AFFFFFF
+        }
+        private val indicatorFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = ContextCompat.getColor(context, R.color.obsidian_amber_soft)
+        }
+        private val indicatorStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = strokeWidthPx
+            color = ContextCompat.getColor(context, R.color.obsidian_border_active)
+        }
+        private val baseBorderAlpha = Color.alpha(borderPaint.color)
+        private val baseFillAlpha = Color.alpha(indicatorFillPaint.color)
+        private val baseStrokeAlpha = Color.alpha(indicatorStrokePaint.color)
+
+        var indicatorX: Float = Float.NaN
+            private set
+        var indicatorY: Float = Float.NaN
+            private set
+        private var indicatorDiameterPx: Float = defaultIndicatorDiameterPx
+        private var indicatorVisible: Boolean = false
+
+        fun hasPosition(): Boolean = indicatorVisible && indicatorX.isFinite() && indicatorY.isFinite()
+
+        fun setIndicator(x: Float, y: Float, diameter: Float) {
+            indicatorX = x
+            indicatorY = y
+            indicatorDiameterPx = diameter
+            indicatorVisible = true
+        }
+
+        fun hideIndicator() {
+            indicatorVisible = false
+            indicatorX = Float.NaN
+            indicatorY = Float.NaN
+        }
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            if (b.width() <= 0 || b.height() <= 0) return
+
+            val halfStroke = strokeWidthPx / 2f
+            pillRect.set(
+                b.left + halfStroke,
+                b.top + halfStroke,
+                b.right - halfStroke,
+                b.bottom - halfStroke
+            )
+            val cornerRadius = minOf(pillRect.width(), pillRect.height()) / 2f
+            canvas.drawRoundRect(pillRect, cornerRadius, cornerRadius, borderPaint)
+
+            if (hasPosition() && indicatorDiameterPx > 0f) {
+                val radius = (indicatorDiameterPx / 2f - halfStroke).coerceAtLeast(0f)
+                canvas.drawCircle(indicatorX, indicatorY, radius, indicatorFillPaint)
+                canvas.drawCircle(indicatorX, indicatorY, radius, indicatorStrokePaint)
+            }
+        }
+
+        override fun setAlpha(alpha: Int) {
+            borderPaint.alpha = ((baseBorderAlpha * alpha) / 255).coerceIn(0, 255)
+            indicatorFillPaint.alpha = ((baseFillAlpha * alpha) / 255).coerceIn(0, 255)
+            indicatorStrokePaint.alpha = ((baseStrokeAlpha * alpha) / 255).coerceIn(0, 255)
+            invalidateSelf()
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            borderPaint.colorFilter = colorFilter
+            indicatorFillPaint.colorFilter = colorFilter
+            indicatorStrokePaint.colorFilter = colorFilter
+            invalidateSelf()
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
     companion object {
+        private const val PINCH_INDICATOR_DURATION_MS = 220L
+
         internal fun activeStopForRatio(stops: List<Float>, ratio: Float): Float? {
             if (stops.isEmpty()) return null
             return stops.lastOrNull { it <= ratio + 0.005f } ?: stops.first()
         }
 
+        internal fun resolveButtonDisplay(
+            stops: List<Float>,
+            ratio: Float,
+            animatingTargetStop: Float?
+        ): List<ZoomStopButtonState> {
+            val matchedTarget = animatingTargetStop?.takeIf { target ->
+                stops.any { abs(it - target) < 0.0001f }
+            }
+            val displayStop = matchedTarget ?: activeStopForRatio(stops, ratio)
+            val lockStaticLabel = matchedTarget != null
+            return stops.map { stop ->
+                val selected = displayStop != null && abs(stop - displayStop) < 0.0001f
+                val label = when {
+                    selected && lockStaticLabel -> formatCompactZoom(stop, withSuffix = true)
+                    selected -> formatCompactZoom(ratio, withSuffix = true)
+                    else -> formatCompactZoom(stop, withSuffix = false)
+                }
+                ZoomStopButtonState(stop = stop, selected = selected, label = label)
+            }
+        }
+
         internal fun formatCompactZoom(value: Float, withSuffix: Boolean): String {
-            val rounded = (value * 10f).roundToInt() / 10f
-            val base = if (abs(rounded - rounded.roundToInt()) < 0.001f) {
-                rounded.roundToInt().toString()
+            val tenths = (value * 10f).roundToInt().coerceAtLeast(0)
+            val base = if (tenths % 10 == 0) {
+                (tenths / 10).toString()
             } else {
-                String.format(Locale.US, "%.1f", rounded)
+                "${tenths / 10}.${tenths % 10}"
             }
             return if (withSuffix) "${base}×" else base
         }

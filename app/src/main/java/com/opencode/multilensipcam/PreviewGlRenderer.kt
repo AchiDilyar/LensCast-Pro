@@ -56,7 +56,14 @@ internal class PreviewGlRenderer(private val output: SurfaceTexture, private val
     @Volatile var viewportState: PreviewViewportState = PreviewViewportState()
     @Volatile var paneSnapshot: GlassPaneSnapshot = GlassPaneSnapshot.EMPTY
     @Volatile var paused = false
+    @Volatile var rotationFrozen: Boolean = false
+    @Volatile var unfrozenTargetSwapCompleted: Boolean = false
+        private set
     @Volatile private var closed = false
+
+    private val freezeLock = Any()
+    private var pendingFirstUnfrozenSwap: (() -> Unit)? = null
+    private var pendingUnfrozenExpectedOrientation: PreviewOrientation? = null
 
     private val main = Handler(Looper.getMainLooper())
     private val thread = HandlerThread("LensCast-Preview").apply { start() }
@@ -84,10 +91,44 @@ internal class PreviewGlRenderer(private val output: SurfaceTexture, private val
         }
     }
 
+    fun setRotationFrozen(
+        frozen: Boolean,
+        onFirstUnfrozenSwap: (() -> Unit)? = null
+    ) {
+        setRotationFrozen(
+            frozen = frozen,
+            expectedOrientation = null,
+            onFirstUnfrozenSwap = onFirstUnfrozenSwap
+        )
+    }
+
+    fun setRotationFrozen(
+        frozen: Boolean,
+        expectedOrientation: PreviewOrientation?,
+        onFirstUnfrozenSwap: (() -> Unit)? = null
+    ) {
+        if (frozen) {
+            synchronized(freezeLock) {
+                rotationFrozen = true
+                unfrozenTargetSwapCompleted = false
+                pendingFirstUnfrozenSwap = null
+                pendingUnfrozenExpectedOrientation = null
+            }
+            return
+        }
+        synchronized(freezeLock) {
+            unfrozenTargetSwapCompleted = false
+            pendingFirstUnfrozenSwap = onFirstUnfrozenSwap
+            pendingUnfrozenExpectedOrientation = expectedOrientation
+            rotationFrozen = false
+        }
+        requestRender()
+    }
+
     fun requestRender() {
-        if (closed) return
+        if (closed || rotationFrozen) return
         worker.post {
-            if (!closed && hasFrame) {
+            if (!closed && hasFrame && !rotationFrozen) {
                 scheduleDrawOnWorker()
             }
         }
@@ -131,12 +172,12 @@ internal class PreviewGlRenderer(private val output: SurfaceTexture, private val
         try {
             if (framePending) {
                 framePending = false
-                // Drain hidden previews too, otherwise a full camera queue can stall the live feed.
+                // Drain hidden and rotation-frozen previews too, otherwise a full camera queue can stall the live feed.
                 input.updateTexImage()
                 input.getTransformMatrix(cameraMatrix)
                 hasFrame = true
             }
-            if (!hasFrame || paused) return@Runnable
+            if (!hasFrame || paused || rotationFrozen) return@Runnable
             if (!queryEglSurfaceSize()) return@Runnable
             val surfaceW = eglSurfaceSize[0]
             val surfaceH = eglSurfaceSize[1]
@@ -166,6 +207,7 @@ internal class PreviewGlRenderer(private val output: SurfaceTexture, private val
                 emptyList()
             }
 
+            if (rotationFrozen) return@Runnable
             compositor.draw(resolvedViewport, cameraMatrix, activePanes)
             checkEgl(eglSwapBuffers(display, window), "swap")
 
@@ -173,6 +215,25 @@ internal class PreviewGlRenderer(private val output: SurfaceTexture, private val
                 settledActive = state.active
                 fallbackSyncTarget = null
                 fallbackSyncRetries = 0
+                val callbackToInvoke: (() -> Unit)? = synchronized(freezeLock) {
+                    val expected = pendingUnfrozenExpectedOrientation
+                    val matchesExpected = expected == null ||
+                        PreviewRotationGeometry.orientationsCompatible(resolvedViewport.orientation, expected)
+                    if (!rotationFrozen && matchesExpected) {
+                        unfrozenTargetSwapCompleted = true
+                        pendingUnfrozenExpectedOrientation = null
+                        val callback = pendingFirstUnfrozenSwap
+                        pendingFirstUnfrozenSwap = null
+                        callback
+                    } else {
+                        null
+                    }
+                }
+                if (callbackToInvoke != null) {
+                    main.post {
+                        if (!closed) callbackToInvoke()
+                    }
+                }
             } else if (state.active != null) {
                 // EGL still held the pre-resize buffer for this swap. Trigger up to 2 immediate
                 // redraws so the newly resized BufferQueue slot is dequeued without waiting for
@@ -224,6 +285,10 @@ internal class PreviewGlRenderer(private val output: SurfaceTexture, private val
 
     private fun fail(error: RuntimeException) {
         Log.w("LensCastPreview", "GPU preview unavailable, switching to direct camera preview", error)
+        synchronized(freezeLock) {
+            pendingFirstUnfrozenSwap = null
+            pendingUnfrozenExpectedOrientation = null
+        }
         releaseGl()
         thread.quitSafely()
         main.post { if (!closed) onInput(null) }
@@ -231,6 +296,10 @@ internal class PreviewGlRenderer(private val output: SurfaceTexture, private val
 
     fun close() {
         closed = true
+        synchronized(freezeLock) {
+            pendingFirstUnfrozenSwap = null
+            pendingUnfrozenExpectedOrientation = null
+        }
         if (!worker.post {
                 releaseGl()
                 output.release()

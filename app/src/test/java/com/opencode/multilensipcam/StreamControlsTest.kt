@@ -24,9 +24,10 @@ class StreamControlsTest {
     }
 
     @Test fun zoomWheelIsContinuousReversibleAndBounded() {
-        val zoom = PreviewZoom.drag(1f, 78f, 0.6f, PreviewZoom.MAX_ZOOM_RATIO)
-        assertEquals(2f, zoom, 0.01f)
-        assertEquals(1f, PreviewZoom.drag(zoom, -78f, 0.6f, PreviewZoom.MAX_ZOOM_RATIO), 0.0001f)
+        val tenTicksDp = 10f * PreviewZoom.TICK_SPACING_DP
+        val zoom = PreviewZoom.drag(1f, tenTicksDp, 0.6f, PreviewZoom.MAX_ZOOM_RATIO)
+        assertEquals(2f, zoom, 0.001f)
+        assertEquals(1f, PreviewZoom.drag(zoom, -tenTicksDp, 0.6f, PreviewZoom.MAX_ZOOM_RATIO), 0.0001f)
         assertEquals(0.6f, PreviewZoom.drag(1f, -500f, 0.6f, PreviewZoom.MAX_ZOOM_RATIO))
         assertEquals(10f, PreviewZoom.drag(3f, 500f, 0.6f, PreviewZoom.MAX_ZOOM_RATIO))
     }
@@ -50,12 +51,13 @@ class StreamControlsTest {
         assertEquals(listOf("9", "5"), fallback.map { it.logicalCameraId })
     }
 
-    @Test fun zoomLabelsKeepFractionalValues() {
+    @Test fun zoomLabelsEnforceOneDecimalPrecision() {
         assertEquals("0.6×", PreviewZoom.label(0.6f))
+        assertEquals("0.7×", PreviewZoom.label(0.67f))
         assertEquals("3×", PreviewZoom.label(3f))
         assertEquals("6×", PreviewZoom.label(6f))
         assertEquals("10×", PreviewZoom.label(10f))
-        assertEquals("1.25×", PreviewZoom.label(1.25f))
+        assertEquals("1.3×", PreviewZoom.label(1.25f))
         assertFalse(PreviewZoom.isSelected(3f, 3.12f))
     }
 

@@ -531,6 +531,278 @@ class PreviewRotationGeometryTest {
         )
     }
 
+    @Test
+    fun compensatingTransformMapsAllFourPhysicalCornersExactlyForAllEightNinetyDegreeTransitions() {
+        // Physical phone corners encoded as (shortEdge, longEdge):
+        //   Earpiece-Left = "EL", Earpiece-Right = "ER", UsbC-Left = "UL", UsbC-Right = "UR".
+        // For each display rotation, the 4 screen corners (TL, TR, BL, BR) sit on these physical corners:
+        val physicalCornersByRotation = mapOf(
+            0 to listOf("EL", "ER", "UL", "UR"),     // TOP=Earpiece, BOTTOM=USB-C, LEFT=L, RIGHT=R
+            90 to listOf("ER", "UR", "EL", "UL"),    // LEFT=Earpiece, RIGHT=USB-C, TOP=R, BOTTOM=L
+            180 to listOf("UR", "UL", "ER", "EL"),   // TOP=USB-C, BOTTOM=Earpiece, LEFT=R, RIGHT=L
+            270 to listOf("UL", "EL", "UR", "ER")    // LEFT=USB-C, RIGHT=Earpiece, TOP=L, BOTTOM=R
+        )
+
+        data class TransitionCase(
+            val fromDeg: Int,
+            val toDeg: Int,
+            val newW: Int,
+            val newH: Int,
+            val expectedRotation: Int
+        )
+
+        val cases = listOf(
+            TransitionCase(0, 90, LANDSCAPE_W, LANDSCAPE_H, -90),
+            TransitionCase(90, 0, PORTRAIT_W, PORTRAIT_H, 90),
+            TransitionCase(0, 270, LANDSCAPE_W, LANDSCAPE_H, 90),
+            TransitionCase(270, 0, PORTRAIT_W, PORTRAIT_H, -90),
+            TransitionCase(90, 180, PORTRAIT_W, PORTRAIT_H, -90),
+            TransitionCase(180, 90, LANDSCAPE_W, LANDSCAPE_H, 90),
+            TransitionCase(270, 180, PORTRAIT_W, PORTRAIT_H, 90),
+            TransitionCase(180, 270, LANDSCAPE_W, LANDSCAPE_H, -90),
+            // Also verify non-16:9 (4:3 / 3:4) aspect ratios.
+            TransitionCase(0, 90, 1440, 1080, -90),
+            TransitionCase(90, 0, 1080, 1440, 90)
+        )
+
+        for (c in cases) {
+            assertTrue(
+                "Expected ${c.fromDeg}°->${c.toDeg}° to be a 90° transition",
+                PreviewRotationGeometry.isNinetyDegreeTransition(c.fromDeg, c.toDeg)
+            )
+            val spec = requireNotNull(
+                PreviewRotationGeometry.computeCompensatingTransform(
+                    viewWidth = c.newW,
+                    viewHeight = c.newH,
+                    fromDisplayRotationDegrees = c.fromDeg,
+                    toDisplayRotationDegrees = c.toDeg
+                )
+            )
+            assertEquals("rotation for ${c.fromDeg}°->${c.toDeg}°", c.expectedRotation, spec.rotationDegrees)
+            assertEquals("scaleX for ${c.fromDeg}°->${c.toDeg}°", c.newW.toFloat() / c.newH.toFloat(), spec.scaleX, EPS)
+            assertEquals("scaleY for ${c.fromDeg}°->${c.toDeg}°", c.newH.toFloat() / c.newW.toFloat(), spec.scaleY, EPS)
+
+            val w = c.newW.toFloat()
+            val h = c.newH.toFloat()
+            // Pre-transform view corners represent the frozen buffer's (TL, TR, BL, BR).
+            val preCorners = listOf(0f to 0f, w to 0f, 0f to h, w to h)
+            val fromPhysical = requireNotNull(physicalCornersByRotation[c.fromDeg])
+            val toPhysical = requireNotNull(physicalCornersByRotation[c.toDeg])
+            val toScreenByPhysical = mapOf(
+                toPhysical[0] to (0f to 0f), // TL
+                toPhysical[1] to (w to 0f),  // TR
+                toPhysical[2] to (0f to h),  // BL
+                toPhysical[3] to (w to h)    // BR
+            )
+
+            for (i in 0 until 4) {
+                val (px, py) = preCorners[i]
+                val (mx, my) = spec.mapPoint(px, py)
+                val physicalLabel = fromPhysical[i]
+                val (expectedX, expectedY) = requireNotNull(toScreenByPhysical[physicalLabel])
+                assertEquals(
+                    "Mapped X mismatch for ${c.fromDeg}°->${c.toDeg}° corner $i ($physicalLabel)",
+                    expectedX,
+                    mx,
+                    1e-3f
+                )
+                assertEquals(
+                    "Mapped Y mismatch for ${c.fromDeg}°->${c.toDeg}° corner $i ($physicalLabel)",
+                    expectedY,
+                    my,
+                    1e-3f
+                )
+            }
+        }
+    }
+
+    @Test
+    fun ninetyDegreeTransitionPredicateRejects180DegreeFlipsAndSameOrientation() {
+        assertFalse(PreviewRotationGeometry.isNinetyDegreeTransition(0, 0))
+        assertFalse(PreviewRotationGeometry.isNinetyDegreeTransition(0, 180))
+        assertFalse(PreviewRotationGeometry.isNinetyDegreeTransition(180, 0))
+        assertFalse(PreviewRotationGeometry.isNinetyDegreeTransition(90, 270))
+        assertFalse(PreviewRotationGeometry.isNinetyDegreeTransition(270, 90))
+        assertNull(PreviewRotationGeometry.computeCompensatingTransform(0, 1080, 0, 90))
+        assertNull(PreviewRotationGeometry.computeCompensatingTransform(1920, 0, 0, 90))
+    }
+
+    @Test
+    fun rotationFreezeStateMachineCompletesHappyPathWithFallbackProtection() {
+        val machine = PreviewRotationFreezeStateMachine(settleFrames = 2)
+        assertEquals(RotationFreezePhase.IDLE, machine.phase)
+        assertFalse(machine.isRendererFrozen)
+
+        // 1. onDisplayChanged detects 0° -> 90° while view is still portrait (1080x1920).
+        val startStep = machine.beginFreeze(
+            fromDisplayRotationDegrees = 0,
+            toDisplayRotationDegrees = 90,
+            currentViewWidth = PORTRAIT_W,
+            currentViewHeight = PORTRAIT_H
+        )
+        assertEquals(RotationFreezePhase.FROZEN_AWAITING_RESIZE, machine.phase)
+        assertTrue(machine.isRendererFrozen)
+        assertEquals(true, startStep.setRendererFrozen)
+        assertTrue(startStep.armFailsafeTimeout)
+        assertNull(startStep.compensatingTransform)
+
+        // Duplicate beginFreeze from onConfigurationChanged for same target is idempotent.
+        val dupStep = machine.beginFreeze(0, 90, PORTRAIT_W, PORTRAIT_H)
+        assertNull(dupStep.setRendererFrozen)
+        assertEquals(RotationFreezePhase.FROZEN_AWAITING_RESIZE, machine.phase)
+
+        // Pre-resize size change (still portrait) is ignored.
+        val preResizeStep = machine.onViewSizeChanged(PORTRAIT_W, PORTRAIT_H - 4)
+        assertNull(preResizeStep.compensatingTransform)
+        assertEquals(RotationFreezePhase.FROZEN_AWAITING_RESIZE, machine.phase)
+
+        // 2. onSizeChanged fires with new landscape size (1920x1080): applies compensating matrix & schedules frame 1.
+        val resizeStep = machine.onViewSizeChanged(LANDSCAPE_W, LANDSCAPE_H)
+        assertEquals(RotationFreezePhase.FROZEN_RESIZED_SETTLING, machine.phase)
+        assertTrue(machine.isRendererFrozen)
+        val comp = requireNotNull(resizeStep.compensatingTransform)
+        assertEquals(-90, comp.rotationDegrees)
+        assertEquals(16f / 9f, comp.scaleX, EPS)
+        assertEquals(9f / 16f, comp.scaleY, EPS)
+        assertTrue(resizeStep.scheduleSettleFrame)
+        assertTrue(resizeStep.armFailsafeTimeout)
+
+        // Minor inset resize while settling updates matrix without resetting frame count.
+        val insetStep = machine.onViewSizeChanged(LANDSCAPE_W - 2, LANDSCAPE_H)
+        assertNotNull(insetStep.compensatingTransform)
+        assertFalse(insetStep.scheduleSettleFrame)
+        assertEquals(2, machine.remainingSettleFrames)
+
+        // 3. Choreographer frame 1 -> still frozen, schedules frame 2.
+        val frame1 = machine.onSettleFrameTick()
+        assertEquals(RotationFreezePhase.FROZEN_RESIZED_SETTLING, machine.phase)
+        assertTrue(machine.isRendererFrozen)
+        assertTrue(frame1.scheduleSettleFrame)
+        assertNull(frame1.setRendererFrozen)
+
+        // 4. Choreographer frame 2 -> unfreezes renderer while keeping compensating matrix until new buffer latches!
+        val frame2 = machine.onSettleFrameTick()
+        assertEquals(RotationFreezePhase.UNFREEZING_AWAITING_BUFFER, machine.phase)
+        assertFalse(machine.isRendererFrozen)
+        assertEquals(false, frame2.setRendererFrozen)
+        assertEquals(PreviewOrientation.LANDSCAPE, frame2.unfreezeExpectedOrientation)
+        assertFalse(frame2.resetTransformToIdentity)
+        assertTrue(frame2.armFailsafeTimeout)
+
+        // 5. If EGL flushes a fallback old-orientation buffer first, onSurfaceTextureUpdated(false) MUST keep compensating transform!
+        val fallbackLatch = machine.onSurfaceTextureUpdated(rendererTargetSwapCompleted = false)
+        assertEquals(RotationFreezePhase.UNFREEZING_AWAITING_BUFFER, machine.phase)
+        assertFalse(fallbackLatch.resetTransformToIdentity)
+        assertNotNull(machine.activeCompensatingTransform)
+
+        // 6. Once target landscape buffer swaps & latches, onSurfaceTextureUpdated(true) resets transform synchronously!
+        val targetLatch = machine.onSurfaceTextureUpdated(rendererTargetSwapCompleted = true)
+        assertEquals(RotationFreezePhase.IDLE, machine.phase)
+        assertFalse(machine.isActive)
+        assertTrue(targetLatch.resetTransformToIdentity)
+        assertTrue(targetLatch.cancelPendingCallbacks)
+        assertNull(machine.activeCompensatingTransform)
+    }
+
+    @Test
+    fun rotationFreezeStateMachineResetsViaFallbackFrameAfterFirstUnfrozenSwap() {
+        val machine = PreviewRotationFreezeStateMachine(settleFrames = 1)
+        machine.beginFreeze(90, 0, LANDSCAPE_W, LANDSCAPE_H)
+        machine.onViewSizeChanged(PORTRAIT_W, PORTRAIT_H)
+        val unfreeze = machine.onSettleFrameTick()
+        assertEquals(false, unfreeze.setRendererFrozen)
+        assertEquals(PreviewOrientation.PORTRAIT, unfreeze.unfreezeExpectedOrientation)
+
+        // Simulate onFirstUnfrozenSwap arriving when onSurfaceTextureUpdated didn't reset yet.
+        val swapStep = machine.onFirstUnfrozenSwap()
+        assertTrue(swapStep.scheduleFallbackResetFrame)
+        assertEquals(RotationFreezePhase.UNFREEZING_AWAITING_BUFFER, machine.phase)
+
+        val fallbackTick = machine.onFallbackResetFrameTick()
+        assertEquals(RotationFreezePhase.IDLE, machine.phase)
+        assertTrue(fallbackTick.resetTransformToIdentity)
+        assertTrue(fallbackTick.cancelPendingCallbacks)
+    }
+
+    @Test
+    fun rotationFreezeStateMachineFailsafeTimeoutAlwaysRecoversFromEveryPhase() {
+        // Phase 1: FROZEN_AWAITING_RESIZE
+        run {
+            val machine = PreviewRotationFreezeStateMachine()
+            machine.beginFreeze(0, 90, PORTRAIT_W, PORTRAIT_H)
+            assertEquals(RotationFreezePhase.FROZEN_AWAITING_RESIZE, machine.phase)
+            val timeout = machine.onFailsafeTimeout()
+            assertEquals(RotationFreezePhase.IDLE, machine.phase)
+            assertFalse(machine.isRendererFrozen)
+            assertEquals(false, timeout.setRendererFrozen)
+            assertTrue(timeout.resetTransformToIdentity)
+            assertTrue(timeout.cancelPendingCallbacks)
+        }
+
+        // Phase 2: FROZEN_RESIZED_SETTLING
+        run {
+            val machine = PreviewRotationFreezeStateMachine()
+            machine.beginFreeze(0, 270, PORTRAIT_W, PORTRAIT_H)
+            machine.onViewSizeChanged(LANDSCAPE_W, LANDSCAPE_H)
+            assertEquals(RotationFreezePhase.FROZEN_RESIZED_SETTLING, machine.phase)
+            val timeout = machine.onFailsafeTimeout()
+            assertEquals(RotationFreezePhase.IDLE, machine.phase)
+            assertFalse(machine.isRendererFrozen)
+            assertEquals(false, timeout.setRendererFrozen)
+            assertTrue(timeout.resetTransformToIdentity)
+            assertTrue(timeout.cancelPendingCallbacks)
+        }
+
+        // Phase 3: UNFREEZING_AWAITING_BUFFER
+        run {
+            val machine = PreviewRotationFreezeStateMachine(settleFrames = 1)
+            machine.beginFreeze(270, 0, LANDSCAPE_W, LANDSCAPE_H)
+            machine.onViewSizeChanged(PORTRAIT_W, PORTRAIT_H)
+            machine.onSettleFrameTick()
+            assertEquals(RotationFreezePhase.UNFREEZING_AWAITING_BUFFER, machine.phase)
+            val timeout = machine.onFailsafeTimeout()
+            assertEquals(RotationFreezePhase.IDLE, machine.phase)
+            assertEquals(false, timeout.setRendererFrozen)
+            assertTrue(timeout.resetTransformToIdentity)
+            assertTrue(timeout.cancelPendingCallbacks)
+        }
+    }
+
+    @Test
+    fun rotationFreezeStateMachineHandlesCancellationRapidSpinsAndNonNinetyTransitions() {
+        // 180° flip and square view must never freeze.
+        val machine = PreviewRotationFreezeStateMachine()
+        assertFalse(machine.beginFreeze(0, 180, PORTRAIT_W, PORTRAIT_H).setRendererFrozen == true)
+        assertEquals(RotationFreezePhase.IDLE, machine.phase)
+        assertFalse(machine.beginFreeze(0, 90, 1080, 1080).setRendererFrozen == true)
+        assertEquals(RotationFreezePhase.IDLE, machine.phase)
+
+        // Cancelled rotation before resize: 0° -> 90° deferred, then tilted back to 0°.
+        machine.beginFreeze(0, 90, PORTRAIT_W, PORTRAIT_H)
+        assertEquals(RotationFreezePhase.FROZEN_AWAITING_RESIZE, machine.phase)
+        val cancel = machine.cancelIfTargetDiffers(0)
+        assertEquals(RotationFreezePhase.IDLE, machine.phase)
+        assertEquals(false, cancel.setRendererFrozen)
+        assertTrue(cancel.resetTransformToIdentity)
+        assertTrue(cancel.cancelPendingCallbacks)
+
+        // Rapid spin 0° -> 90° (resized) -> 270° while still frozen on 0° buffer:
+        // must keep frozenFromDegrees = 0 and recompute compensating transform for 0° -> 270° (+90°).
+        machine.beginFreeze(0, 90, PORTRAIT_W, PORTRAIT_H)
+        machine.onViewSizeChanged(LANDSCAPE_W, LANDSCAPE_H)
+        val spin270 = machine.beginFreeze(90, 270, LANDSCAPE_W, LANDSCAPE_H)
+        assertEquals(RotationFreezePhase.FROZEN_RESIZED_SETTLING, machine.phase)
+        assertEquals(0, machine.frozenFromDegrees)
+        assertEquals(270, machine.frozenToDegrees)
+        assertEquals(90, requireNotNull(spin270.compensatingTransform).rotationDegrees)
+
+        // Rapid spin continuing to 180° (same portrait orientation as frozen 0° buffer) cancels freeze cleanly.
+        val spin180 = machine.beginFreeze(270, 180, LANDSCAPE_W, LANDSCAPE_H)
+        assertEquals(RotationFreezePhase.IDLE, machine.phase)
+        assertEquals(false, spin180.setRendererFrozen)
+        assertTrue(spin180.resetTransformToIdentity)
+    }
+
     /**
      * Verifies that the UV quad:
      * 1. Covers the full unit texture square [0, 1] x [0, 1] with positive orientation (no mirroring, no crop).

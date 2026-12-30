@@ -13,7 +13,6 @@ import android.util.AttributeSet
 import android.view.View
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.ln
 import kotlin.math.sin
 
 enum class DialEdge {
@@ -24,7 +23,7 @@ enum class DialEdge {
 }
 
 /**
- * Logarithmic arc zoom wheel above the viewfinder guides and glass.
+ * Uniform-density piecewise-linear arc zoom wheel above the viewfinder guides and glass.
  * Supports pinning to all 4 display edges ([DialEdge.BOTTOM], [DialEdge.RIGHT],
  * [DialEdge.LEFT], [DialEdge.TOP]) for seamless system-camera rotation under `fullSensor`.
  * The frosted glass wheel backdrop is painted by [FrostedGlassOverlayView] via [getWheelBounds];
@@ -77,11 +76,11 @@ class ZoomDialView @JvmOverloads constructor(
         xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
     }
 
-    private val maskRadiusPx = 34f * dp
+    private val maskRadiusPx = 32f * dp
     private var cachedMaskCx = Float.NaN
     private var cachedMaskCy = Float.NaN
 
-    private var marks = emptyList<Pair<Float, String>>()
+    private var ticks: List<PreviewZoom.DialTick> = emptyList()
     private var value = 1f
     private var readout = "1×"
     private var expanded = false
@@ -104,27 +103,16 @@ class ZoomDialView @JvmOverloads constructor(
     fun setLabelRotation(@Suppress("UNUSED_PARAMETER") degrees: Float) = Unit
 
     fun setLimits(low: Float, high: Float) {
-        val cappedHigh = minOf(high, MAX_DIAL_ZOOM)
-        val wasEmpty = marks.isEmpty()
-        if (low <= 0f || cappedHigh <= low) {
-            marks = emptyList()
-        } else {
-            val ultrawide = if (low in 0.6f..0.99f) low else 0.6f
-            val fixedMarks = listOf(ultrawide, 1f, 2f, 3f, 6f, 10f)
-            marks = fixedMarks
-                .filter { it in low..cappedHigh }
-                .distinct()
-                .sorted()
-                .map { ln(it) to PreviewZoom.label(it) }
-        }
+        val wasEmpty = ticks.isEmpty()
+        ticks = PreviewZoom.buildDialTicks(low, high)
         invalidate()
-        if (expanded && wasEmpty != marks.isEmpty()) {
+        if (expanded && wasEmpty != ticks.isEmpty()) {
             onWheelVisibilityChanged?.invoke()
         }
     }
 
     fun render(ratio: Float, showWheel: Boolean) {
-        val clamped = ratio.coerceIn(0.1f, MAX_DIAL_ZOOM)
+        val clamped = ratio.coerceIn(0.1f, PreviewZoom.MAX_ZOOM_RATIO)
         val visibilityChanged = expanded != showWheel
         if (!visibilityChanged && value == clamped) return
         value = clamped
@@ -137,14 +125,14 @@ class ZoomDialView @JvmOverloads constructor(
     }
 
     fun getWheelBounds(bounds: RectF): Boolean {
-        if (!expanded || marks.isEmpty() || width <= 0 || height <= 0) return false
+        if (!expanded || ticks.isEmpty() || width <= 0 || height <= 0) return false
         val g = computeWheelGeometry()
         bounds.set(g.cx - g.radius, g.cy - g.radius, g.cx + g.radius, g.cy + g.radius)
         return true
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (!expanded || marks.isEmpty()) return
+        if (!expanded || ticks.isEmpty()) return
         val g = computeWheelGeometry()
         when (edge) {
             DialEdge.BOTTOM -> drawWheelOverlay(canvas, g) { r, a -> g.cx + r * sin(a) to g.cy - r * cos(a) }
@@ -162,7 +150,7 @@ class ZoomDialView @JvmOverloads constructor(
                 val cx = width / 2f
                 val cy = height - arcDepth + radius
                 val rimY = cy - radius
-                WheelGeometry(cx, cy, radius, cx, rimY + 46f * dp, 46f)
+                WheelGeometry(cx, cy, radius, cx, rimY + 48f * dp, 48f)
             }
             DialEdge.RIGHT -> {
                 val arcDepth = minOf(156f * dp, width * 0.30f)
@@ -170,7 +158,7 @@ class ZoomDialView @JvmOverloads constructor(
                 val cx = width - arcDepth + radius
                 val cy = height / 2f
                 val rimX = cx - radius
-                WheelGeometry(cx, cy, radius, rimX + 54f * dp, cy, 52f)
+                WheelGeometry(cx, cy, radius, rimX + 58f * dp, cy, 56f)
             }
             DialEdge.LEFT -> {
                 val arcDepth = minOf(156f * dp, width * 0.30f)
@@ -178,7 +166,7 @@ class ZoomDialView @JvmOverloads constructor(
                 val cx = arcDepth - radius
                 val cy = height / 2f
                 val rimX = cx + radius
-                WheelGeometry(cx, cy, radius, rimX - 54f * dp, cy, 52f)
+                WheelGeometry(cx, cy, radius, rimX - 58f * dp, cy, 56f)
             }
             DialEdge.TOP -> {
                 val arcDepth = minOf(128f * dp, height * 0.27f)
@@ -186,7 +174,7 @@ class ZoomDialView @JvmOverloads constructor(
                 val cx = width / 2f
                 val cy = arcDepth - radius
                 val rimY = cy + radius
-                WheelGeometry(cx, cy, radius, cx, rimY - 46f * dp, 46f)
+                WheelGeometry(cx, cy, radius, cx, rimY - 48f * dp, 48f)
             }
         }
     }
@@ -215,34 +203,32 @@ class ZoomDialView @JvmOverloads constructor(
         labelInsetDp: Float,
         pointAt: (r: Float, angle: Float) -> Pair<Float, Float>
     ) {
-        val center = ln(value)
-        val spacing = 112f * dp / radius
-        val first = marks.first().first
-        val last = marks.last().first
-
-        tickPaint.strokeWidth = 1f * dp
-        tickPaint.color = minorTickColor
-        val totalTicks = ((last - first) * 14f).toInt().coerceAtLeast(0)
-        for (i in 0..totalTicks) {
-            val angle = (first + i / 14f - center) * spacing
-            if (abs(angle) > 1.02f) continue
-            drawTick(canvas, radius, angle, 6f, pointAt)
-        }
-
+        val center = PreviewZoom.zoomToDialPosition(value)
+        val spacing = PreviewZoom.TICK_SPACING_DP * dp / radius
         val labelTrackRadius = radius - labelInsetDp * dp
         labelPaint.textSize = 12.5f * dp
         val labelOffsetY = -(labelPaint.descent() + labelPaint.ascent()) / 2f
-        for ((position, text) in marks) {
-            val angle = (position - center) * spacing
+
+        for (tick in ticks) {
+            val angle = (tick.position - center) * spacing
             if (abs(angle) > 1.02f) continue
 
-            tickPaint.strokeWidth = 1.4f * dp
-            tickPaint.color = majorTickColor
-            drawTick(canvas, radius, angle, 13f, pointAt)
+            if (tick.isMajor) {
+                tickPaint.strokeWidth = 1.4f * dp
+                tickPaint.color = majorTickColor
+                drawTick(canvas, radius, angle, MAJOR_TICK_LENGTH_DP, pointAt)
 
-            labelPaint.color = textPrimary
-            val (labelX, labelY) = pointAt(labelTrackRadius, angle)
-            canvas.drawText(text, labelX, labelY + labelOffsetY, labelPaint)
+                val text = tick.label
+                if (text != null) {
+                    labelPaint.color = textPrimary
+                    val (labelX, labelY) = pointAt(labelTrackRadius, angle)
+                    canvas.drawText(text, labelX, labelY + labelOffsetY, labelPaint)
+                }
+            } else {
+                tickPaint.strokeWidth = 1f * dp
+                tickPaint.color = minorTickColor
+                drawTick(canvas, radius, angle, MINOR_TICK_LENGTH_DP, pointAt)
+            }
         }
     }
 
@@ -255,10 +241,10 @@ class ZoomDialView @JvmOverloads constructor(
     ) {
         tickPaint.color = amber
         tickPaint.strokeWidth = 2.2f * dp
-        drawTick(canvas, radius, 0f, 18f, pointAt)
+        drawTick(canvas, radius, 0f, POINTER_TICK_LENGTH_DP, pointAt)
 
         labelPaint.color = amber
-        labelPaint.textSize = 17.5f * dp
+        labelPaint.textSize = 17f * dp
         val readoutOffsetY = -(labelPaint.descent() + labelPaint.ascent()) / 2f
         canvas.drawText(readout, readoutX, readoutY + readoutOffsetY, labelPaint)
     }
@@ -270,7 +256,7 @@ class ZoomDialView @JvmOverloads constructor(
         lengthDp: Float,
         pointAt: (r: Float, angle: Float) -> Pair<Float, Float>
     ) {
-        val start = radius - 6f * dp
+        val start = radius - TICK_OUTER_INSET_DP * dp
         val end = start - lengthDp * dp
         val (sx, sy) = pointAt(start, angle)
         val (ex, ey) = pointAt(end, angle)
@@ -291,7 +277,7 @@ class ZoomDialView @JvmOverloads constructor(
                     0xA0000000.toInt(),
                     0x00000000
                 ),
-                floatArrayOf(0f, 0.58f, 0.78f, 1.0f),
+                floatArrayOf(0f, 0.60f, 0.80f, 1.0f),
                 Shader.TileMode.CLAMP
             )
         }
@@ -299,6 +285,9 @@ class ZoomDialView @JvmOverloads constructor(
     }
 
     private companion object {
-        const val MAX_DIAL_ZOOM = 10f
+        const val TICK_OUTER_INSET_DP = 6f
+        const val MINOR_TICK_LENGTH_DP = 6f
+        const val MAJOR_TICK_LENGTH_DP = 12f
+        const val POINTER_TICK_LENGTH_DP = 15f
     }
 }

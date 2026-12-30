@@ -553,7 +553,17 @@ class MainActivity : AppCompatActivity() {
         val newRotation = currentDisplayRotation()
         if (appliedLayoutRotation == newRotation) {
             lastKnownDisplayRotation = newRotation
+            binding.previewView.cancelRotationFreezeIfNeeded(displayRotationDegrees(newRotation))
             return
+        }
+        if (appliedLayoutRotation != -1) {
+            val fromDeg = displayRotationDegrees(appliedLayoutRotation)
+            val toDeg = displayRotationDegrees(newRotation)
+            if (PreviewRotationGeometry.isNinetyDegreeTransition(fromDeg, toDeg)) {
+                binding.previewView.beginRotationFreeze(fromDeg, toDeg)
+            } else {
+                binding.previewView.cancelRotationFreezeIfNeeded(toDeg)
+            }
         }
         if (allowDeferUntilWindowMatches &&
             PreviewRotationGeometry.shouldDeferDisplayRotationSync(

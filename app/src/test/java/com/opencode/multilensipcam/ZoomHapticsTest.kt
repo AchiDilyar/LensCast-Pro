@@ -29,34 +29,57 @@ class ZoomHapticsTest {
     }
 
     @Test
-    fun crossingDetentsUpwardAndDownwardTriggersAt06_1_3_6() {
+    fun crossingDetentsUpwardAndDownwardTriggersAt06_1_2_3_6() {
         val tracker = ZoomDetentTracker()
         tracker.configure(minZoom = 0.5f, maxZoom = 10f, currentRatio = 0.5f)
-        assertEquals(listOf(0.6f, 1f, 3f, 6f), tracker.activeDetents)
+        assertEquals(listOf(0.6f, 1f, 2f, 3f, 6f), tracker.activeDetents)
         assertEquals(10f, tracker.maxBoundary)
 
-        // Sweep upward from 0.5x across 0.6, 1, 3, 6
+        // Sweep upward from 0.5x across 0.6, 1, 2, 3, 6
         assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(0.55f))
         assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(0.61f))
         assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(0.85f))
         assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(1.02f))
-        assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(2.0f))
+        assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(1.50f))
+        assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(1.90f))
+        assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(2.02f))
+        assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(2.50f))
         assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(2.90f))
         assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(3.05f))
         assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(4.5f))
         assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(6.05f))
         assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(8.0f))
 
-        // Sweep downward from 8.0x across 6, 3, 1, 0.6
+        // Sweep downward from 8.0x across 6, 3, 2, 1, 0.6
         assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(6.3f))
         assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(5.95f))
         assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(4.0f))
         assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(2.95f))
+        assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(2.3f))
+        assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(1.98f))
         assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(1.5f))
         assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(0.98f))
         assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(0.75f))
         assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(0.59f))
         assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(0.50f))
+    }
+
+    @Test
+    fun crossing2xDetentWithJitterFiresOncePerDirection() {
+        val tracker = ZoomDetentTracker()
+        tracker.configure(minZoom = 0.6f, maxZoom = 10f, currentRatio = 1.5f)
+
+        assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(1.9f))
+        assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(2.0f))
+        // Jitter within 2x hysteresis band [1.95, 2.05] must not re-fire
+        assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(1.98f))
+        assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(2.03f))
+        assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(2.0f))
+
+        // Exit cleanly above band, then cross downward across 2x -> fires once
+        assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(2.15f))
+        assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(1.99f))
+        assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(2.01f))
     }
 
     @Test
@@ -101,7 +124,7 @@ class ZoomHapticsTest {
     @Test
     fun startingOnDetentOrMaxDoesNotFalselyTriggerWhenMovingAway() {
         val tracker = ZoomDetentTracker()
-        for (startDetent in listOf(0.6f, 1f, 3f, 6f)) {
+        for (startDetent in listOf(0.6f, 1f, 2f, 3f, 6f)) {
             tracker.configure(minZoom = 0.5f, maxZoom = 10f, currentRatio = startDetent)
             assertEquals(
                 "Moving slightly above $startDetent should not trigger",
@@ -156,7 +179,7 @@ class ZoomHapticsTest {
     fun respectsUltrawideSlightlyAbove06AndCamerasWithout10x() {
         val tracker = ZoomDetentTracker()
         tracker.configure(minZoom = 0.7f, maxZoom = 8f, currentRatio = 1.0f)
-        assertEquals(listOf(0.7f, 1f, 3f, 6f), tracker.activeDetents)
+        assertEquals(listOf(0.7f, 1f, 2f, 3f, 6f), tracker.activeDetents)
         assertNull(tracker.maxBoundary)
 
         assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(0.7f))
@@ -164,6 +187,7 @@ class ZoomHapticsTest {
 
         // Reaches upper cap 8x (< 10x) -> no MAX_ZOOM_REACHED
         assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(1.2f))
+        assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(2.2f))
         assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(3.2f))
         assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(6.2f))
         assertEquals(ZoomHapticEvent.NONE, tracker.onZoomChanged(8.0f))
@@ -176,8 +200,9 @@ class ZoomHapticsTest {
 
         // Single jump 1.0 -> 10.0 prioritizes MAX_ZOOM_REACHED
         assertEquals(ZoomHapticEvent.MAX_ZOOM_REACHED, tracker.onZoomChanged(10.0f))
-        // Coming back down still fires 6x and 3x properly
+        // Coming back down still fires 6x, 3x, and 2x properly
         assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(5.9f))
         assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(2.9f))
+        assertEquals(ZoomHapticEvent.DETENT_TICK, tracker.onZoomChanged(1.9f))
     }
 }

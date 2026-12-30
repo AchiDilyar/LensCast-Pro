@@ -2,6 +2,16 @@
 
 All notable releases of **全镜直播Pro (LensCast Pro)** are documented here.
 
+## [1.0.3] - 2026-12-30
+
+Smooth log-space zoom transitions, uniform 1:1 zoom dial with `2×` haptics, and rotation preview freeze under `fullSensor` for **全镜直播Pro (LensCast Pro)**.
+
+### Highlights
+
+- **Smooth Zoom Transitions & Sliding Indicator**: Clicking zoom stop buttons (`0.6×`, `1×`, `3×`, `6×`) now glides smoothly in perceptual log-zoom space (`180–340 ms`) with instant gesture interruption, locks the button label cleanly to the target stop without intermediate ticking, and smoothly slides the circular amber selection ring across the zoom bar in all 4 orientations.
+- **Uniform 1:1 Zoom Dial, 1-Decimal Readout & `2×` Haptics**: Restricted zoom readouts to at most 1 decimal place (`0.7×`, `1×`, `2×`) with clean clearance from the pointer line, rebuilt the zoom dial with uniform-density 1:1 piecewise ticks aligned to `0.6× / 1× / 2× / 3× / 6× / 10×`, and added haptic detent feedback at `2×` alongside `0.6× / 1× / 3× / 6×` and max `10×`.
+- **Rotation Preview Freeze under `fullSensor`**: Freezes `PreviewGlRenderer` buffer swaps during 90° screen rotation transitions (continuing to drain Camera2 frames) with a 4-corner compensating transform and synchronous post-rotation reset, eliminating the 1-frame squashed/misrotated preview flash while preserving native 4-way `fullSensor` UI rotation.
+
 ## [1.0.2] - 2026-12-30
 
 Low-latency RTSP streaming overhaul with locked RTCP A/V sync and atomic rotation preview stability for **全镜直播Pro (LensCast Pro)**.
@@ -44,6 +54,7 @@ First public release of **全镜直播Pro (LensCast Pro)** — a free, open-sour
 - **Browser Web Console**: Open the phone's local Wi-Fi address on any computer to preview live, adjust camera settings remotely, take snapshots, and copy stream URLs.
 - **Standalone Package**: Installs cleanly alongside upstream [AlexTOOT/LensCast](https://github.com/AlexTOOT/LensCast) under `com.opencode.multilensipcam.pro`.
 
-[1.0.2]: https://github.com/AchiDilyar/LensCast/compare/v1.0.1...v1.0.2
-[1.0.1]: https://github.com/AchiDilyar/LensCast/compare/v1.0.0...v1.0.1
-[1.0.0]: https://github.com/AchiDilyar/LensCast/releases/tag/v1.0.0
+[1.0.3]: https://github.com/AchiDilyar/LensCast-Pro/compare/v1.0.2...v1.0.3
+[1.0.2]: https://github.com/AchiDilyar/LensCast-Pro/compare/v1.0.1...v1.0.2
+[1.0.1]: https://github.com/AchiDilyar/LensCast-Pro/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/AchiDilyar/LensCast-Pro/releases/tag/v1.0.0
