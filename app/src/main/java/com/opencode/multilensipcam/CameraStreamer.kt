@@ -26,6 +26,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import android.os.SystemClock
 import android.util.Range
 import android.view.Surface
@@ -38,6 +39,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.pow
 
@@ -69,6 +71,7 @@ class CameraStreamer(
     private var currentCharacteristics: CameraCharacteristics? = null
     private val encodeInFlight = AtomicBoolean(false)
     private var nextFrameDeadlineMs = 0L
+    private val videoEncoderLock = Any()
     private var videoEncoder: MediaCodec? = null
     private var encoderInputSurface: Surface? = null
     private var encoderDrainExecutor: ExecutorService? = null
@@ -431,6 +434,18 @@ class CameraStreamer(
 
     fun onMjpegDemandStateChanged() {
         backgroundHandler?.post { rebuildRepeatingRequest() }
+    }
+
+    fun requestSyncFrame() {
+        synchronized(videoEncoderLock) {
+            if (!encoderRunning.get()) return
+            val codec = videoEncoder ?: return
+            runCatching {
+                codec.setParameters(Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                })
+            }
+        }
     }
 
     private fun createSession(
@@ -1771,17 +1786,32 @@ class CameraStreamer(
         }
     }
 
+    private enum class VideoEncoderFormatTier {
+        ULTRA_LOW_LATENCY_BASELINE,
+        LOW_LATENCY_BASELINE,
+        ULTRA_LOW_LATENCY,
+        CONSERVATIVE_LOW_LATENCY,
+        MINIMAL_COMPAT
+    }
+
     private fun startVideoEncoder(config: CameraStreamConfig) {
         val width = config.outputSize.width
         val height = config.outputSize.height
         val bitrate = calculateBitrate(width, height, config.targetFps, config.streamQuality)
         val codec = configureVideoEncoderCodec(width, height, config.targetFps, bitrate)
-        videoEncoder = codec
-        encoderInputSurface = codec.createInputSurface()
-        codec.start()
-        encoderRunning.set(true)
+        val timestampSource = currentCharacteristics?.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)
+        val timestampNormalizer = VideoTimestampNormalizer(
+            sensorTimestampSourceIsRealtime =
+                timestampSource == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+        )
+        synchronized(videoEncoderLock) {
+            videoEncoder = codec
+            encoderInputSurface = codec.createInputSurface()
+            codec.start()
+            encoderRunning.set(true)
+        }
         encoderDrainExecutor = Executors.newSingleThreadExecutor().also { executor ->
-            executor.execute { drainVideoEncoder(codec) }
+            executor.execute { drainVideoEncoder(codec, timestampNormalizer) }
         }
         onStatus("H.264 encoder ready (${bitrate / 1_000_000.0} Mbps)")
     }
@@ -1792,18 +1822,19 @@ class CameraStreamer(
         fps: Int,
         bitrate: Int
     ): MediaCodec {
-        val lowLatencyFormat = createVideoEncoderFormat(width, height, fps, bitrate, lowLatencyHints = true)
-        val primaryCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        return try {
-            primaryCodec.configure(lowLatencyFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            primaryCodec
-        } catch (_: Exception) {
-            runCatching { primaryCodec.release() }
-            val fallbackFormat = createVideoEncoderFormat(width, height, fps, bitrate, lowLatencyHints = false)
-            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
-                configure(fallbackFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        var lastError: Exception? = null
+        for (tier in VideoEncoderFormatTier.values()) {
+            val format = createVideoEncoderFormat(width, height, fps, bitrate, tier)
+            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            try {
+                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                return codec
+            } catch (error: Exception) {
+                lastError = error
+                runCatching { codec.release() }
             }
         }
+        throw lastError ?: IllegalStateException("Unable to configure H.264 encoder")
     }
 
     private fun createVideoEncoderFormat(
@@ -1811,7 +1842,7 @@ class CameraStreamer(
         height: Int,
         fps: Int,
         bitrate: Int,
-        lowLatencyHints: Boolean
+        tier: VideoEncoderFormatTier
     ): MediaFormat {
         return MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -1819,29 +1850,95 @@ class CameraStreamer(
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
-            if (lowLatencyHints) {
-                setInteger(MediaFormat.KEY_PRIORITY, 0)
-                setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    setInteger(MediaFormat.KEY_LATENCY, 1)
+            when (tier) {
+                VideoEncoderFormatTier.ULTRA_LOW_LATENCY_BASELINE -> {
+                    setInteger(MediaFormat.KEY_PRIORITY, 0)
+                    setInteger(MediaFormat.KEY_OPERATING_RATE, maxOf(fps * 2, 120))
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        setInteger(MediaFormat.KEY_LATENCY, 1)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                    }
+                    setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+                    setInteger(MediaFormat.KEY_LEVEL, selectAvcLevel(width, height, fps))
                 }
+                VideoEncoderFormatTier.LOW_LATENCY_BASELINE -> {
+                    setInteger(MediaFormat.KEY_PRIORITY, 0)
+                    setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        setInteger(MediaFormat.KEY_LATENCY, 1)
+                    }
+                    setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+                    setInteger(MediaFormat.KEY_LEVEL, selectAvcLevel(width, height, fps))
+                }
+                VideoEncoderFormatTier.ULTRA_LOW_LATENCY -> {
+                    setInteger(MediaFormat.KEY_PRIORITY, 0)
+                    setInteger(MediaFormat.KEY_OPERATING_RATE, maxOf(fps * 2, 120))
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        setInteger(MediaFormat.KEY_LATENCY, 1)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                    }
+                }
+                VideoEncoderFormatTier.CONSERVATIVE_LOW_LATENCY -> {
+                    setInteger(MediaFormat.KEY_PRIORITY, 0)
+                    setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        setInteger(MediaFormat.KEY_LATENCY, 1)
+                    }
+                }
+                VideoEncoderFormatTier.MINIMAL_COMPAT -> Unit
             }
         }
     }
 
+    private fun selectAvcLevel(width: Int, height: Int, fps: Int): Int {
+        val macroblocksPerFrame = ((width + 15) / 16).toLong() * ((height + 15) / 16).toLong()
+        val macroblocksPerSecond = macroblocksPerFrame * fps.coerceAtLeast(1)
+        return when {
+            macroblocksPerFrame <= 3_600L && macroblocksPerSecond <= 108_000L ->
+                MediaCodecInfo.CodecProfileLevel.AVCLevel31
+            macroblocksPerFrame <= 5_120L && macroblocksPerSecond <= 216_000L ->
+                MediaCodecInfo.CodecProfileLevel.AVCLevel32
+            macroblocksPerFrame <= 8_192L && macroblocksPerSecond <= 245_760L ->
+                MediaCodecInfo.CodecProfileLevel.AVCLevel4
+            macroblocksPerFrame <= 8_704L && macroblocksPerSecond <= 522_240L ->
+                MediaCodecInfo.CodecProfileLevel.AVCLevel42
+            macroblocksPerFrame <= 36_864L && macroblocksPerSecond <= 983_040L ->
+                MediaCodecInfo.CodecProfileLevel.AVCLevel51
+            else -> MediaCodecInfo.CodecProfileLevel.AVCLevel52
+        }
+    }
+
     private fun updateVideoEncoderBitrate(config: CameraStreamConfig) {
-        val codec = videoEncoder ?: return
         val bitrate = calculateBitrate(
             width = config.outputSize.width,
             height = config.outputSize.height,
             fps = config.targetFps,
             quality = config.streamQuality
         )
-        runCatching {
-            codec.setParameters(Bundle().apply {
-                putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrate)
-            })
-            onStatus("Updated H.264 bitrate (${bitrate / 1_000_000.0} Mbps)")
+        synchronized(videoEncoderLock) {
+            val codec = videoEncoder ?: return
+            runCatching {
+                codec.setParameters(Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrate)
+                })
+                onStatus("Updated H.264 bitrate (${bitrate / 1_000_000.0} Mbps)")
+            }
         }
     }
 
@@ -1849,14 +1946,17 @@ class CameraStreamer(
         encoderRunning.set(false)
         runCatching { encoderDrainExecutor?.shutdownNow() }
         encoderDrainExecutor = null
-        runCatching { encoderInputSurface?.release() }
-        encoderInputSurface = null
-        runCatching { videoEncoder?.stop() }
-        runCatching { videoEncoder?.release() }
-        videoEncoder = null
+        synchronized(videoEncoderLock) {
+            runCatching { encoderInputSurface?.release() }
+            encoderInputSurface = null
+            runCatching { videoEncoder?.stop() }
+            runCatching { videoEncoder?.release() }
+            videoEncoder = null
+        }
     }
 
-    private fun drainVideoEncoder(codec: MediaCodec) {
+    private fun drainVideoEncoder(codec: MediaCodec, timestampNormalizer: VideoTimestampNormalizer) {
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
         val bufferInfo = MediaCodec.BufferInfo()
         // Some AVC encoders reject KEY_PREPEND_HEADER_TO_SYNC_FRAMES during configure.
         // Keep the current SPS/PPS here so a viewer can join at any key frame.
@@ -1878,7 +1978,8 @@ class CameraStreamer(
                             H264AccessUnit(
                                 bytes = codecConfig,
                                 isKeyFrame = false,
-                                isCodecConfig = true
+                                isCodecConfig = true,
+                                presentationTimeUs = SystemClock.elapsedRealtimeNanos() / 1_000L
                             )
                         )
                     }
@@ -1902,11 +2003,23 @@ class CameraStreamer(
                             val payload = if (isKeyFrame && !isCodecConfig && prefix != null &&
                                 !annexB.startsWithBytes(prefix)
                             ) prefix + annexB else annexB
+                            val nowBootUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+                            val presentationTimeUs = if (isCodecConfig) {
+                                nowBootUs
+                            } else {
+                                val nowMonoUs = System.nanoTime() / 1_000L
+                                timestampNormalizer.normalize(
+                                    rawPtsUs = bufferInfo.presentationTimeUs,
+                                    nowBootUs = nowBootUs,
+                                    nowMonoUs = nowMonoUs
+                                )
+                            }
                             onH264AccessUnit(
                                 H264AccessUnit(
                                     bytes = payload,
                                     isKeyFrame = isKeyFrame,
-                                    isCodecConfig = isCodecConfig
+                                    isCodecConfig = isCodecConfig,
+                                    presentationTimeUs = presentationTimeUs
                                 )
                             )
                         }
@@ -2005,5 +2118,57 @@ class CameraStreamer(
     private companion object {
         const val TAP_TO_FOCUS_RESET_DELAY_MS = 2_500L
         val EMPTY_METERING_REGIONS = arrayOf(MeteringRectangle(0, 0, 0, 0, 0))
+    }
+}
+
+/**
+ * Normalizes Camera2/MediaCodec H.264 output presentation timestamps into the shared
+ * CLOCK_BOOTTIME microsecond domain (SystemClock.elapsedRealtimeNanos() / 1_000L).
+ */
+internal class VideoTimestampNormalizer(
+    private val sensorTimestampSourceIsRealtime: Boolean,
+    private val fallbackEncodeDelayUs: Long = DEFAULT_FALLBACK_ENCODE_DELAY_US,
+    private val maxPlausibleDriftUs: Long = DEFAULT_MAX_PLAUSIBLE_DRIFT_US
+) {
+    private var lastNormalizedUs: Long = Long.MIN_VALUE
+
+    fun reset() {
+        lastNormalizedUs = Long.MIN_VALUE
+    }
+
+    fun normalize(rawPtsUs: Long, nowBootUs: Long, nowMonoUs: Long): Long {
+        val bootMinusMonoUs = nowBootUs - nowMonoUs
+        val candidateUs = if (rawPtsUs > 0L) {
+            val primaryUs = if (sensorTimestampSourceIsRealtime) {
+                rawPtsUs
+            } else {
+                rawPtsUs + bootMinusMonoUs
+            }
+            val secondaryUs = if (sensorTimestampSourceIsRealtime) {
+                rawPtsUs + bootMinusMonoUs
+            } else {
+                rawPtsUs
+            }
+            when {
+                abs(primaryUs - nowBootUs) <= maxPlausibleDriftUs -> primaryUs
+                abs(secondaryUs - nowBootUs) <= maxPlausibleDriftUs -> secondaryUs
+                else -> (nowBootUs - fallbackEncodeDelayUs).coerceAtLeast(0L)
+            }
+        } else {
+            (nowBootUs - fallbackEncodeDelayUs).coerceAtLeast(0L)
+        }
+
+        val monotonicUs = if (lastNormalizedUs != Long.MIN_VALUE && candidateUs < lastNormalizedUs) {
+            lastNormalizedUs
+        } else {
+            candidateUs
+        }
+        lastNormalizedUs = monotonicUs
+        return monotonicUs
+    }
+
+    companion object {
+        const val DEFAULT_FALLBACK_ENCODE_DELAY_US = 30_000L
+        const val DEFAULT_MAX_PLAUSIBLE_DRIFT_US = 2_000_000L
     }
 }

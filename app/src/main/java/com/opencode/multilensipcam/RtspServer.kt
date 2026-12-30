@@ -1,8 +1,8 @@
 package com.opencode.multilensipcam
 
-import android.util.Base64
-import android.util.Log
 import android.os.SystemClock
+import android.util.Log
+import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -10,51 +10,66 @@ import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
-class RtspServer(
+class RtspServer @JvmOverloads constructor(
     private val port: Int,
     private val streamRequestHandler: () -> Boolean,
     private val audioAvailableProvider: () -> Boolean,
-    private val clientCountChanged: () -> Unit
+    private val clientCountChanged: () -> Unit,
+    private val bootTimeUsProvider: () -> Long = { SystemClock.elapsedRealtimeNanos() / 1_000L },
+    private val wallTimeMillisProvider: () -> Long = { System.currentTimeMillis() }
 ) {
-    private sealed class QueuedRtpMedia {
-        data class Video(
-            val nals: List<ByteArray>,
-            val timestamp: Int,
-            val isKeyFrame: Boolean,
-            val isCodecConfig: Boolean
-        ) : QueuedRtpMedia()
+    private data class QueuedVideo(
+        val nals: List<ByteArray>,
+        val ptsBootUs: Long,
+        val isKeyFrame: Boolean,
+        val isCodecConfig: Boolean
+    )
 
-        data class Audio(
-            val payload: ByteArray,
-            val timestamp: Int
-        ) : QueuedRtpMedia()
-    }
+    private data class QueuedAudio(
+        val payload: ByteArray,
+        val ptsBootUs: Long
+    )
 
     private data class RtspClient(
         val socket: Socket,
         val output: BufferedOutputStream,
         val sessionId: String,
         var videoRtpChannel: Int = 0,
+        var videoRtcpChannel: Int = 1,
         var audioRtpChannel: Int = 2,
+        var audioRtcpChannel: Int = 3,
+        var videoTrackUrl: String? = null,
+        var audioTrackUrl: String? = null,
         var videoSetup: Boolean = false,
         var audioSetup: Boolean = false,
+        @Volatile var audioSampleRate: Int = RtspTransport.DEFAULT_AUDIO_SAMPLE_RATE,
         @Volatile var playing: Boolean = false,
         var videoSequence: Int = 0,
         var audioSequence: Int = 0,
         val videoSsrc: Int = nextSsrc(),
         val audioSsrc: Int = nextSsrc(),
+        var videoPacketCount: Int = 0,
+        var videoOctetCount: Int = 0,
+        var audioPacketCount: Int = 0,
+        var audioOctetCount: Int = 0,
+        var videoSrSent: Boolean = false,
+        var audioSrSent: Boolean = false,
+        var lastVideoSrSentBootUs: Long = Long.MIN_VALUE,
+        var lastAudioSrSentBootUs: Long = Long.MIN_VALUE,
         val writeLock: Any = Object(),
-        val outboundQueue: ArrayBlockingQueue<QueuedRtpMedia> = ArrayBlockingQueue(CLIENT_QUEUE_CAPACITY),
-        val awaitingKeyFrame: AtomicBoolean = AtomicBoolean(false),
+        val mediaQueue: IsolatedRtspMediaQueue<QueuedVideo, QueuedAudio> = IsolatedRtspMediaQueue(
+            videoCapacity = VIDEO_QUEUE_CAPACITY,
+            audioCapacity = AUDIO_QUEUE_CAPACITY,
+            videoPtsProvider = { it.ptsBootUs },
+            audioPtsProvider = { it.ptsBootUs }
+        ),
         val closed: AtomicBoolean = AtomicBoolean(false),
         @Volatile var writerTask: Future<*>? = null
     )
@@ -67,6 +82,8 @@ class RtspServer(
     private val running = AtomicBoolean(false)
     private val clients = CopyOnWriteArrayList<RtspClient>()
     private val lifecycleLock = Object()
+    private val parameterSetsLock = Object()
+    private val clockAnchorLock = Object()
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -80,11 +97,30 @@ class RtspServer(
     @Volatile
     private var latestParameterSets: H264ParameterSets = H264ParameterSets(sps = null, pps = null)
 
+    @Volatile
+    private var activeAudioSampleRate: Int = RtspTransport.DEFAULT_AUDIO_SAMPLE_RATE
+
+    @Volatile
+    private var keyframeRequestHandler: (() -> Unit)? = null
+
+    @Volatile
+    private var sessionClockAnchor: RtspClockAnchor? = null
+
     val clientCount: Int
         get() = clients.count { it.playing && (it.videoSetup || it.audioSetup) }
 
     val isRunning: Boolean
         get() = running.get() && serverSocket?.isClosed == false
+
+    fun setAudioSampleRate(sampleRate: Int) {
+        if (sampleRate > 0) {
+            activeAudioSampleRate = sampleRate
+        }
+    }
+
+    fun setKeyframeRequestHandler(handler: (() -> Unit)?) {
+        keyframeRequestHandler = handler
+    }
 
     fun start(): Boolean {
         synchronized(lifecycleLock) {
@@ -97,9 +133,10 @@ class RtspServer(
                 running.set(false)
                 runCatching { socket.close() }
                 serverSocket = null
-                Log.w(TAG, "RTSP bind failed on port $port", exception)
+                runCatching { Log.w(TAG, "RTSP bind failed on port $port", exception) }
                 return false
             }
+            resetClockAnchor()
             running.set(true)
             serverSocket = socket
             val currentExecutor = Executors.newCachedThreadPool()
@@ -120,7 +157,7 @@ class RtspServer(
                 currentExecutor.execute { handleClient(client) }
             } catch (exception: Exception) {
                 if (!running.get()) return
-                Log.w(TAG, "RTSP accept failed", exception)
+                runCatching { Log.w(TAG, "RTSP accept failed", exception) }
             }
         }
     }
@@ -129,12 +166,13 @@ class RtspServer(
         clients.forEach { client ->
             client.closed.set(true)
             client.playing = false
-            client.outboundQueue.clear()
+            client.mediaQueue.clear()
             client.writerTask?.cancel(true)
             runCatching { client.socket.close() }
         }
         clients.clear()
         clearCachedVideoConfig()
+        resetClockAnchor()
         clientCountChanged()
     }
 
@@ -148,8 +186,11 @@ class RtspServer(
     }
 
     fun clearCachedVideoConfig() {
-        latestCodecConfig = null
-        latestParameterSets = H264ParameterSets(sps = null, pps = null)
+        synchronized(parameterSetsLock) {
+            latestCodecConfig = null
+            latestParameterSets = H264ParameterSets(sps = null, pps = null)
+            parameterSetsLock.notifyAll()
+        }
     }
 
     fun updateH264(accessUnit: H264AccessUnit) {
@@ -157,53 +198,63 @@ class RtspServer(
         if (nals.isEmpty()) return
         updateCachedVideoConfig(accessUnit, nals)
         if (clients.isEmpty()) return
-        val timestamp = ((SystemClock.elapsedRealtimeNanos() / 1_000_000L) * 90L).toInt()
-        val item = QueuedRtpMedia.Video(
+        val ptsBootUs = if (accessUnit.presentationTimeUs > 0L) {
+            accessUnit.presentationTimeUs
+        } else {
+            bootTimeUsProvider()
+        }
+        val item = QueuedVideo(
             nals = nals,
-            timestamp = timestamp,
+            ptsBootUs = ptsBootUs,
             isKeyFrame = accessUnit.isKeyFrame,
             isCodecConfig = accessUnit.isCodecConfig
         )
         clients.forEach { client ->
             if (!client.playing || !client.videoSetup || client.closed.get()) return@forEach
-            enqueueVideo(client, item)
+            client.mediaQueue.offerVideo(
+                item = item,
+                isKeyFrame = item.isKeyFrame,
+                isCodecConfig = item.isCodecConfig
+            )
         }
     }
 
     fun updateAudio(accessUnit: AacAccessUnit) {
         val payload = stripAdtsHeader(accessUnit.bytes)
         if (payload.isEmpty() || clients.isEmpty()) return
-        val timestamp = ((accessUnit.presentationTimeUs * AUDIO_SAMPLE_RATE) / 1_000_000L).toInt()
-        val item = QueuedRtpMedia.Audio(payload = payload, timestamp = timestamp)
+        val ptsBootUs = if (accessUnit.presentationTimeUs > 0L) {
+            accessUnit.presentationTimeUs
+        } else {
+            bootTimeUsProvider()
+        }
+        val item = QueuedAudio(payload = payload, ptsBootUs = ptsBootUs)
         clients.forEach { client ->
             if (!client.playing || !client.audioSetup || client.closed.get()) return@forEach
-            if (!client.outboundQueue.offer(item)) {
-                client.outboundQueue.poll()
-                client.outboundQueue.offer(item)
-            }
+            client.mediaQueue.offerAudio(item)
         }
     }
 
-    private fun enqueueVideo(client: RtspClient, item: QueuedRtpMedia.Video) {
-        if (item.isCodecConfig) {
-            if (!client.outboundQueue.offer(item)) {
-                client.outboundQueue.poll()
-                client.outboundQueue.offer(item)
-            }
-            return
+    private fun ensureClockAnchor(): RtspClockAnchor {
+        sessionClockAnchor?.let { return it }
+        return synchronized(clockAnchorLock) {
+            sessionClockAnchor ?: createClockAnchor().also { sessionClockAnchor = it }
         }
-        if (client.awaitingKeyFrame.get()) {
-            if (!item.isKeyFrame) return
-            client.awaitingKeyFrame.set(false)
+    }
+
+    private fun resetClockAnchor() {
+        synchronized(clockAnchorLock) {
+            sessionClockAnchor = createClockAnchor()
         }
-        if (!client.outboundQueue.offer(item)) {
-            client.outboundQueue.clear()
-            if (item.isKeyFrame) {
-                client.outboundQueue.offer(item)
-            } else {
-                client.awaitingKeyFrame.set(true)
-            }
-        }
+    }
+
+    private fun createClockAnchor(): RtspClockAnchor {
+        val rtpSeed = rtpBaseCounter.addAndGet(0x0010_0000)
+        return RtspClockAnchor(
+            anchorBootUs = bootTimeUsProvider(),
+            anchorNtpMillis = wallTimeMillisProvider(),
+            videoRtpBase = rtpSeed,
+            audioRtpBase = rtpSeed xor 0x0005_A5A5
+        )
     }
 
     private fun startClientMediaWriter(client: RtspClient) {
@@ -213,13 +264,13 @@ class RtspServer(
             try {
                 while (running.get() && !client.closed.get() && !client.socket.isClosed) {
                     val item = try {
-                        client.outboundQueue.poll(250, TimeUnit.MILLISECONDS)
+                        client.mediaQueue.poll(250L)
                     } catch (_: InterruptedException) {
                         break
                     } ?: continue
                     when (item) {
-                        is QueuedRtpMedia.Video -> writeVideoAccessUnit(client, item.nals, item.timestamp)
-                        is QueuedRtpMedia.Audio -> writeAudioPacket(client, item.payload, item.timestamp)
+                        is IsolatedRtspMediaQueue.Dequeued.Video -> writeVideoAccessUnit(client, item.item)
+                        is IsolatedRtspMediaQueue.Dequeued.Audio -> writeAudioPacket(client, item.item)
                     }
                 }
             } catch (_: Exception) {
@@ -228,21 +279,46 @@ class RtspServer(
         }
     }
 
-    private fun writeVideoAccessUnit(client: RtspClient, nals: List<ByteArray>, timestamp: Int) {
+    private fun writeVideoAccessUnit(client: RtspClient, item: QueuedVideo) {
+        val anchor = ensureClockAnchor()
+        val nowBootUs = bootTimeUsProvider()
+        val rtpTimestamp = anchor.videoRtpTimestamp(item.ptsBootUs)
+        val nalsToSend = ensureParameterSetsOnKeyFrame(item)
+
         synchronized(client.writeLock) {
-            nals.forEachIndexed { index, nal ->
+            if (!client.videoSrSent) {
+                writeVideoSenderReportLocked(client, anchor, item.ptsBootUs)
+                client.videoSrSent = true
+                client.lastVideoSrSentBootUs = nowBootUs
+                // If audio already started, send a fresh paired audio SR immediately so players
+                // hold an anchored SR pair for BOTH tracks without waiting for the 1s timer.
+                if (client.audioSetup && client.audioSrSent) {
+                    writeAudioSenderReportLocked(client, anchor, item.ptsBootUs)
+                    client.lastAudioSrSentBootUs = nowBootUs
+                }
+            } else if (nowBootUs - client.lastVideoSrSentBootUs >= RTCP_SR_INTERVAL_US) {
+                writeVideoSenderReportLocked(client, anchor, item.ptsBootUs)
+                client.lastVideoSrSentBootUs = nowBootUs
+            }
+
+            nalsToSend.forEachIndexed { index, nal ->
                 writeH264NalLocked(
                     client = client,
                     nal = nal,
-                    timestamp = timestamp,
-                    marker = index == nals.lastIndex
+                    timestamp = rtpTimestamp,
+                    marker = index == nalsToSend.lastIndex
                 )
             }
             client.output.flush()
         }
     }
 
-    private fun writeAudioPacket(client: RtspClient, payload: ByteArray, timestamp: Int) {
+    private fun writeAudioPacket(client: RtspClient, item: QueuedAudio) {
+        val anchor = ensureClockAnchor()
+        val nowBootUs = bootTimeUsProvider()
+        val sampleRate = client.audioSampleRate
+        val rtpTimestamp = anchor.audioRtpTimestamp(item.ptsBootUs, sampleRate)
+        val payload = item.payload
         val auHeader = payload.size shl 3
         val rtpPayload = ByteArray(4 + payload.size)
         rtpPayload[0] = 0
@@ -250,60 +326,147 @@ class RtspServer(
         rtpPayload[2] = ((auHeader shr 8) and 0xFF).toByte()
         rtpPayload[3] = (auHeader and 0xFF).toByte()
         payload.copyInto(rtpPayload, 4)
+
         synchronized(client.writeLock) {
+            if (!client.audioSrSent) {
+                writeAudioSenderReportLocked(client, anchor, item.ptsBootUs)
+                client.audioSrSent = true
+                client.lastAudioSrSentBootUs = nowBootUs
+                // Immediately pair with a fresh video SR so players lock A/V sync right away.
+                if (client.videoSetup && client.videoSrSent) {
+                    writeVideoSenderReportLocked(client, anchor, item.ptsBootUs)
+                    client.lastVideoSrSentBootUs = nowBootUs
+                }
+            } else if (nowBootUs - client.lastAudioSrSentBootUs >= RTCP_SR_INTERVAL_US) {
+                writeAudioSenderReportLocked(client, anchor, item.ptsBootUs)
+                client.lastAudioSrSentBootUs = nowBootUs
+            }
+
             writeInterleavedRtpLocked(
                 client = client,
                 channel = client.audioRtpChannel,
                 payloadType = AAC_PAYLOAD_TYPE,
                 marker = true,
                 sequence = client.audioSequence++,
-                timestamp = timestamp,
+                timestamp = rtpTimestamp,
                 ssrc = client.audioSsrc,
                 payload = rtpPayload
             )
+            client.audioPacketCount += 1
+            client.audioOctetCount += rtpPayload.size
             client.output.flush()
         }
     }
 
-    private fun updateCachedVideoConfig(accessUnit: H264AccessUnit, nals: List<ByteArray>) {
-        if (accessUnit.isCodecConfig) {
-            latestCodecConfig = accessUnit.bytes
-        }
-        val current = latestParameterSets
-        var sps = current.sps
-        var pps = current.pps
-        nals.forEach { nal ->
+    private fun writeVideoSenderReportLocked(
+        client: RtspClient,
+        anchor: RtspClockAnchor,
+        ptsBootUs: Long
+    ) {
+        val sr = anchor.buildVideoSenderReport(
+            ptsBootUs = ptsBootUs,
+            ssrc = client.videoSsrc,
+            packetCount = client.videoPacketCount,
+            octetCount = client.videoOctetCount
+        )
+        writeInterleavedFrameLocked(client, client.videoRtcpChannel, sr)
+    }
+
+    private fun writeAudioSenderReportLocked(
+        client: RtspClient,
+        anchor: RtspClockAnchor,
+        ptsBootUs: Long
+    ) {
+        val sr = anchor.buildAudioSenderReport(
+            ptsBootUs = ptsBootUs,
+            sampleRate = client.audioSampleRate,
+            ssrc = client.audioSsrc,
+            packetCount = client.audioPacketCount,
+            octetCount = client.audioOctetCount
+        )
+        writeInterleavedFrameLocked(client, client.audioRtcpChannel, sr)
+    }
+
+    private fun ensureParameterSetsOnKeyFrame(item: QueuedVideo): List<ByteArray> {
+        if (!item.isKeyFrame) return item.nals
+        var hasSps = false
+        var hasPps = false
+        item.nals.forEach { nal ->
             when (nalType(nal)) {
-                7 -> sps = nal
-                8 -> pps = nal
+                7 -> hasSps = true
+                8 -> hasPps = true
             }
         }
-        if (sps !== current.sps || pps !== current.pps) {
-            latestParameterSets = H264ParameterSets(sps = sps, pps = pps)
-            val cachedSps = sps
-            val cachedPps = pps
-            if (cachedSps != null && cachedPps != null) {
-                latestCodecConfig = buildAnnexBConfig(cachedSps, cachedPps)
+        if (hasSps && hasPps) return item.nals
+        val cached = latestParameterSets
+        val prefix = ArrayList<ByteArray>(2)
+        if (!hasSps) cached.sps?.let { prefix.add(it) }
+        if (!hasPps) cached.pps?.let { prefix.add(it) }
+        if (prefix.isEmpty()) return item.nals
+        return prefix + item.nals
+    }
+
+    private fun updateCachedVideoConfig(accessUnit: H264AccessUnit, nals: List<ByteArray>) {
+        synchronized(parameterSetsLock) {
+            if (accessUnit.isCodecConfig) {
+                latestCodecConfig = accessUnit.bytes
+            }
+            val current = latestParameterSets
+            var sps = current.sps
+            var pps = current.pps
+            nals.forEach { nal ->
+                when (nalType(nal)) {
+                    7 -> sps = nal
+                    8 -> pps = nal
+                }
+            }
+            if (sps !== current.sps || pps !== current.pps) {
+                latestParameterSets = H264ParameterSets(sps = sps, pps = pps)
+                val cachedSps = sps
+                val cachedPps = pps
+                if (cachedSps != null && cachedPps != null) {
+                    latestCodecConfig = buildAnnexBConfig(cachedSps, cachedPps)
+                    parameterSetsLock.notifyAll()
+                }
             }
         }
     }
 
-    private fun writeCachedVideoConfig(client: RtspClient) {
-        val config = latestCodecConfig ?: return
-        val nals = splitAnnexBNalUnits(config)
-        if (nals.isEmpty()) return
-        val timestamp = ((SystemClock.elapsedRealtimeNanos() / 1_000_000L) * 90L).toInt()
-        writeVideoAccessUnit(client, nals, timestamp)
+    private fun hasCachedParameterSets(): Boolean {
+        val sets = latestParameterSets
+        return sets.sps != null && sets.pps != null
+    }
+
+    private fun waitForParameterSets(maxWaitMs: Long) {
+        if (hasCachedParameterSets() || maxWaitMs <= 0L) return
+        val deadlineMs = System.currentTimeMillis() + maxWaitMs
+        synchronized(parameterSetsLock) {
+            while (running.get() && !hasCachedParameterSets()) {
+                val remaining = deadlineMs - System.currentTimeMillis()
+                if (remaining <= 0L) break
+                try {
+                    parameterSetsLock.wait(minOf(remaining, DESCRIBE_SPROP_POLL_MS))
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+        }
     }
 
     private fun cachedSpropFmtp(): String? {
         val parameterSets = latestParameterSets
         val sps = parameterSets.sps ?: return null
         val pps = parameterSets.pps ?: return null
-        val spsValue = Base64.encodeToString(sps, Base64.NO_WRAP)
-        val ppsValue = Base64.encodeToString(pps, Base64.NO_WRAP)
+        val spsValue = RtspTransport.encodeBase64NoWrap(sps)
+        val ppsValue = RtspTransport.encodeBase64NoWrap(pps)
         val profile = if (sps.size >= 4) {
-            "%02X%02X%02X".format(Locale.US, sps[1].toInt() and 0xFF, sps[2].toInt() and 0xFF, sps[3].toInt() and 0xFF)
+            "%02X%02X%02X".format(
+                Locale.US,
+                sps[1].toInt() and 0xFF,
+                sps[2].toInt() and 0xFF,
+                sps[3].toInt() and 0xFF
+            )
         } else {
             null
         }
@@ -330,23 +493,27 @@ class RtspServer(
         val client = RtspClient(
             socket = socket,
             output = BufferedOutputStream(socket.getOutputStream(), STREAM_WRITE_BUFFER_BYTES),
-            sessionId = UUID.randomUUID().toString().replace("-", "")
+            sessionId = UUID.randomUUID().toString().replace("-", ""),
+            audioSampleRate = activeAudioSampleRate
         )
         try {
             socket.soTimeout = 30_000
-            val reader = socket.getInputStream().bufferedReader(StandardCharsets.UTF_8)
+            val reader = RtspStreamReader(BufferedInputStream(socket.getInputStream(), STREAM_READ_BUFFER_BYTES))
             while (running.get() && !socket.isClosed) {
-                val requestLine = reader.readLine() ?: break
-                if (requestLine.isBlank()) continue
+                val requestLine = reader.readRequestLine() ?: break
                 val headers = linkedMapOf<String, String>()
                 while (true) {
-                    val line = reader.readLine() ?: break
+                    val line = reader.readHeaderLine() ?: break
                     if (line.isEmpty()) break
                     val separator = line.indexOf(':')
                     if (separator > 0) {
                         headers[line.substring(0, separator).trim().lowercase(Locale.US)] =
                             line.substring(separator + 1).trim()
                     }
+                }
+                val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+                if (contentLength in 1..MAX_REQUEST_BODY_BYTES) {
+                    if (!reader.skipBytesExact(contentLength)) break
                 }
                 handleRequest(client, requestLine, headers)
                 if (!running.get() || socket.isClosed) break
@@ -374,6 +541,9 @@ class RtspServer(
                 extraHeaders = listOf("Public: OPTIONS, DESCRIBE, SETUP, PLAY, GET_PARAMETER, TEARDOWN")
             )
             "DESCRIBE" -> {
+                if (!hasCachedParameterSets() && streamRequestHandler()) {
+                    waitForParameterSets(DESCRIBE_SPROP_WAIT_MS)
+                }
                 val body = buildSdp(target)
                 writeRtspResponse(
                     client,
@@ -393,20 +563,29 @@ class RtspServer(
                     return
                 }
                 client.socket.soTimeout = 0
+                if (!client.playing) {
+                    client.mediaQueue.resetForPlay(awaitKeyFrame = client.videoSetup)
+                }
+                val anchor = ensureClockAnchor()
+                val nowBootUs = bootTimeUsProvider()
+                val rtpInfo = buildRtpInfoHeader(client, target, anchor, nowBootUs)
+                val responseHeaders = buildList {
+                    add("Session: ${client.sessionId}")
+                    add("Range: npt=now-")
+                    if (rtpInfo.isNotEmpty()) add("RTP-Info: $rtpInfo")
+                }
                 writeRtspResponse(
                     client,
                     cSeq,
-                    extraHeaders = listOf(
-                        "Session: ${client.sessionId}"
-                    )
+                    extraHeaders = responseHeaders
                 )
-                if (client.videoSetup) {
-                    writeCachedVideoConfig(client)
-                }
                 client.playing = true
                 clients.addIfAbsent(client)
                 startClientMediaWriter(client)
                 clientCountChanged()
+                if (client.videoSetup) {
+                    runCatching { keyframeRequestHandler?.invoke() }
+                }
             }
             "GET_PARAMETER" -> writeRtspResponse(client, cSeq, extraHeaders = listOf("Session: ${client.sessionId}"))
             "TEARDOWN" -> {
@@ -415,6 +594,29 @@ class RtspServer(
             }
             else -> writeRtspResponse(client, cSeq, status = "405 Method Not Allowed")
         }
+    }
+
+    private fun buildRtpInfoHeader(
+        client: RtspClient,
+        target: String,
+        anchor: RtspClockAnchor,
+        nowBootUs: Long
+    ): String {
+        val base = target.substringBefore("?").trimEnd('/')
+        val entries = mutableListOf<String>()
+        if (client.videoSetup) {
+            val url = client.videoTrackUrl ?: "$base/trackID=0"
+            val seq = client.videoSequence and 0xFFFF
+            val rtpTime = anchor.videoRtpTimestamp(nowBootUs).toLong() and 0xFFFF_FFFFL
+            entries += "url=$url;seq=$seq;rtptime=$rtpTime"
+        }
+        if (client.audioSetup) {
+            val url = client.audioTrackUrl ?: "$base/trackID=1"
+            val seq = client.audioSequence and 0xFFFF
+            val rtpTime = anchor.audioRtpTimestamp(nowBootUs, client.audioSampleRate).toLong() and 0xFFFF_FFFFL
+            entries += "url=$url;seq=$seq;rtptime=$rtpTime"
+        }
+        return entries.joinToString(",")
     }
 
     private fun handleSetup(
@@ -438,9 +640,14 @@ class RtspServer(
         val channels = parseInterleavedChannels(offer) ?: if (isAudio) 2 to 3 else 0 to 1
         if (isAudio) {
             client.audioRtpChannel = channels.first
+            client.audioRtcpChannel = channels.second
+            client.audioTrackUrl = target
+            client.audioSampleRate = activeAudioSampleRate
             client.audioSetup = true
         } else {
             client.videoRtpChannel = channels.first
+            client.videoRtcpChannel = channels.second
+            client.videoTrackUrl = target
             client.videoSetup = true
         }
         writeRtspResponse(
@@ -455,6 +662,8 @@ class RtspServer(
 
     private fun buildSdp(target: String): String {
         val base = target.substringBefore("?").trimEnd('/')
+        val sampleRate = activeAudioSampleRate
+        val audioConfigHex = RtspTransport.aacAudioSpecificConfigHex(sampleRate, AUDIO_CHANNELS)
         return buildString {
             append("v=0\r\n")
             append("o=- 0 0 IN IP4 0.0.0.0\r\n")
@@ -468,8 +677,8 @@ class RtspServer(
             append("a=control:$base/trackID=0\r\n")
             if (audioAvailableProvider()) {
                 append("m=audio 0 RTP/AVP/TCP $AAC_PAYLOAD_TYPE\r\n")
-                append("a=rtpmap:$AAC_PAYLOAD_TYPE MPEG4-GENERIC/$AUDIO_SAMPLE_RATE/$AUDIO_CHANNELS\r\n")
-                append("a=fmtp:$AAC_PAYLOAD_TYPE streamtype=5;profile-level-id=1;mode=AAC-hbr;config=1208;SizeLength=13;IndexLength=3;IndexDeltaLength=3\r\n")
+                append("a=rtpmap:$AAC_PAYLOAD_TYPE mpeg4-generic/$sampleRate/$AUDIO_CHANNELS\r\n")
+                append("a=fmtp:$AAC_PAYLOAD_TYPE streamtype=5;profile-level-id=1;mode=AAC-hbr;config=$audioConfigHex;SizeLength=13;IndexLength=3;IndexDeltaLength=3\r\n")
                 append("a=control:$base/trackID=1\r\n")
             }
         }
@@ -506,6 +715,8 @@ class RtspServer(
                 ssrc = client.videoSsrc,
                 payload = nal
             )
+            client.videoPacketCount += 1
+            client.videoOctetCount += nal.size
             return
         }
 
@@ -533,6 +744,8 @@ class RtspServer(
                 ssrc = client.videoSsrc,
                 payload = payload
             )
+            client.videoPacketCount += 1
+            client.videoOctetCount += payload.size
             offset += chunkSize
         }
     }
@@ -556,10 +769,24 @@ class RtspServer(
         packet[4] = 0x80.toByte()
         packet[5] = ((if (marker) 0x80 else 0) or payloadType).toByte()
         writeShort(packet, 6, sequence)
-        writeInt(packet, 8, timestamp)
-        writeInt(packet, 12, ssrc)
+        RtspTransport.writeInt(packet, 8, timestamp)
+        RtspTransport.writeInt(packet, 12, ssrc)
         payload.copyInto(packet, 16)
         client.output.write(packet)
+    }
+
+    private fun writeInterleavedFrameLocked(
+        client: RtspClient,
+        channel: Int,
+        payload: ByteArray
+    ) {
+        val frame = ByteArray(4 + payload.size)
+        frame[0] = '$'.code.toByte()
+        frame[1] = channel.toByte()
+        frame[2] = ((payload.size shr 8) and 0xFF).toByte()
+        frame[3] = (payload.size and 0xFF).toByte()
+        payload.copyInto(frame, 4)
+        client.output.write(frame)
     }
 
     private fun writeClientBytes(client: RtspClient, bytes: ByteArray) {
@@ -572,7 +799,7 @@ class RtspServer(
     private fun removeClient(client: RtspClient) {
         client.closed.set(true)
         client.playing = false
-        client.outboundQueue.clear()
+        client.mediaQueue.clear()
         client.writerTask?.cancel(true)
         val removed = clients.remove(client)
         runCatching { client.socket.close() }
@@ -593,35 +820,37 @@ class RtspServer(
     private fun stripAdtsHeader(bytes: ByteArray): ByteArray {
         if (bytes.size <= ADTS_HEADER_SIZE) return bytes
         val hasAdts = bytes[0] == 0xFF.toByte() && (bytes[1].toInt() and 0xF0) == 0xF0
-        return if (hasAdts) bytes.copyOfRange(ADTS_HEADER_SIZE, bytes.size) else bytes
+        if (!hasAdts) return bytes
+        val protectionAbsent = (bytes[1].toInt() and 0x01) != 0
+        val headerSize = if (protectionAbsent) ADTS_HEADER_SIZE else ADTS_HEADER_SIZE + 2
+        return if (bytes.size > headerSize) bytes.copyOfRange(headerSize, bytes.size) else ByteArray(0)
     }
 
     private companion object {
         const val H264_PAYLOAD_TYPE = 96
         const val AAC_PAYLOAD_TYPE = 97
-        const val AUDIO_SAMPLE_RATE = 44_100
         const val AUDIO_CHANNELS = 1
         const val RTP_HEADER_SIZE = 12
         const val ADTS_HEADER_SIZE = 7
         const val MAX_RTP_PAYLOAD_SIZE = 1_200
-        const val SOCKET_SEND_BUFFER_BYTES = 256 * 1024
-        const val STREAM_WRITE_BUFFER_BYTES = 64 * 1024
-        const val CLIENT_QUEUE_CAPACITY = 96
+        const val SOCKET_SEND_BUFFER_BYTES = 64 * 1024
+        const val STREAM_WRITE_BUFFER_BYTES = 32 * 1024
+        const val STREAM_READ_BUFFER_BYTES = 8 * 1024
+        const val VIDEO_QUEUE_CAPACITY = IsolatedRtspMediaQueue.DEFAULT_VIDEO_CAPACITY
+        const val AUDIO_QUEUE_CAPACITY = IsolatedRtspMediaQueue.DEFAULT_AUDIO_CAPACITY
+        const val RTCP_SR_INTERVAL_US = 1_000_000L
+        const val DESCRIBE_SPROP_WAIT_MS = 450L
+        const val DESCRIBE_SPROP_POLL_MS = 15L
+        const val MAX_REQUEST_BODY_BYTES = 64 * 1024
         const val TAG = "RtspServer"
         val ssrcCounter = AtomicInteger(0x13572468)
+        val rtpBaseCounter = AtomicInteger(0x0100_0000)
 
         fun nextSsrc(): Int = ssrcCounter.addAndGet(0x01010101)
 
         fun writeShort(out: ByteArray, offset: Int, value: Int) {
             out[offset] = ((value shr 8) and 0xFF).toByte()
             out[offset + 1] = (value and 0xFF).toByte()
-        }
-
-        fun writeInt(out: ByteArray, offset: Int, value: Int) {
-            out[offset] = ((value ushr 24) and 0xFF).toByte()
-            out[offset + 1] = ((value ushr 16) and 0xFF).toByte()
-            out[offset + 2] = ((value ushr 8) and 0xFF).toByte()
-            out[offset + 3] = (value and 0xFF).toByte()
         }
 
         fun splitAnnexBNalUnits(bytes: ByteArray): List<ByteArray> {

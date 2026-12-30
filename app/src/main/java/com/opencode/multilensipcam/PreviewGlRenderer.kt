@@ -12,15 +12,49 @@ import android.view.Surface
 internal data class GlassPane(
     val x: Float, val y: Float, val halfWidth: Float, val halfHeight: Float, val radius: Float
 )
-internal class PreviewViewport(val width: Int, val height: Int, val uv: FloatArray)
+
+internal data class GlassPaneSnapshot(
+    val previewWidth: Int,
+    val previewHeight: Int,
+    val panes: List<GlassPane>
+) {
+    companion object {
+        val EMPTY = GlassPaneSnapshot(0, 0, emptyList())
+    }
+}
+
+internal class PreviewViewport(
+    val width: Int,
+    val height: Int,
+    val uv: FloatArray,
+    val displayRotationDegrees: Int = 0
+) {
+    val orientation: PreviewOrientation
+        get() = PreviewRotationGeometry.orientationOf(width, height)
+}
+
+internal data class PreviewViewportState(
+    val active: PreviewViewport? = null,
+    val fallback: PreviewViewport? = null
+) {
+    fun withPublished(viewport: PreviewViewport): PreviewViewportState {
+        val current = active
+        val nextFallback = when {
+            current == null -> null
+            current.orientation != viewport.orientation -> current
+            else -> null
+        }
+        return PreviewViewportState(active = viewport, fallback = nextFallback)
+    }
+}
 
 /**
  * One external camera texture, one output buffer and one swap per displayed frame.
  * Only the local preview goes through EGL. Camera2 still writes directly to the encoders.
  */
 internal class PreviewGlRenderer(private val output: SurfaceTexture, private val density: Float) {
-    @Volatile var viewport: PreviewViewport? = null
-    @Volatile var panes: List<GlassPane> = emptyList()
+    @Volatile var viewportState: PreviewViewportState = PreviewViewportState()
+    @Volatile var paneSnapshot: GlassPaneSnapshot = GlassPaneSnapshot.EMPTY
     @Volatile var paused = false
     @Volatile private var closed = false
 
@@ -34,8 +68,30 @@ internal class PreviewGlRenderer(private val output: SurfaceTexture, private val
     private var camera: SurfaceTexture? = null
     private lateinit var compositor: PreviewCompositor
     private val cameraMatrix = FloatArray(16)
-    private var queued = false
+    private val eglSurfaceSize = IntArray(2)
+    private var hasFrame = false
+    private var framePending = false
+    private var drawQueued = false
+    private var settledActive: PreviewViewport? = null
+    private var fallbackSyncTarget: PreviewViewport? = null
+    private var fallbackSyncRetries = 0
     private lateinit var onInput: (SurfaceTexture?) -> Unit
+
+    fun publishViewport(viewport: PreviewViewport, requestRender: Boolean = true) {
+        viewportState = viewportState.withPublished(viewport)
+        if (requestRender) {
+            requestRender()
+        }
+    }
+
+    fun requestRender() {
+        if (closed) return
+        worker.post {
+            if (!closed && hasFrame) {
+                scheduleDrawOnWorker()
+            }
+        }
+    }
 
     fun start(callback: (SurfaceTexture?) -> Unit) {
         onInput = callback
@@ -49,9 +105,9 @@ internal class PreviewGlRenderer(private val output: SurfaceTexture, private val
                 input.setOnFrameAvailableListener({
                     // Coalesce callbacks already waiting in the GL looper. updateTexImage
                     // acquires the latest buffer, so there is no backlog of old images.
-                    if (!closed && !queued) {
-                        queued = true
-                        worker.post(draw)
+                    if (!closed) {
+                        framePending = true
+                        scheduleDrawOnWorker()
                     }
                 }, worker)
                 main.post { if (!closed) onInput(input) }
@@ -61,21 +117,85 @@ internal class PreviewGlRenderer(private val output: SurfaceTexture, private val
         }
     }
 
+    private fun scheduleDrawOnWorker() {
+        if (!drawQueued) {
+            drawQueued = true
+            worker.post(draw)
+        }
+    }
+
     private val draw = Runnable {
-        queued = false
+        drawQueued = false
         if (closed) return@Runnable
         val input = camera ?: return@Runnable
         try {
-            // Drain hidden previews too, otherwise a full camera queue can stall the live feed.
-            input.updateTexImage()
-            val size = viewport ?: return@Runnable
-            if (paused) return@Runnable
-            input.getTransformMatrix(cameraMatrix)
-            compositor.draw(size, cameraMatrix, panes)
+            if (framePending) {
+                framePending = false
+                // Drain hidden previews too, otherwise a full camera queue can stall the live feed.
+                input.updateTexImage()
+                input.getTransformMatrix(cameraMatrix)
+                hasFrame = true
+            }
+            if (!hasFrame || paused) return@Runnable
+            if (!queryEglSurfaceSize()) return@Runnable
+            val surfaceW = eglSurfaceSize[0]
+            val surfaceH = eglSurfaceSize[1]
+
+            val state = viewportState
+            val allowFallback = state.active !== settledActive
+            val resolution = PreviewRotationGeometry.resolveViewportForSurface(
+                state = state,
+                surfaceWidth = surfaceW,
+                surfaceHeight = surfaceH,
+                allowFallback = allowFallback
+            ) ?: return@Runnable
+
+            val resolvedViewport = resolution.viewport
+            val currentPanes = paneSnapshot
+            val activePanes = if (
+                currentPanes.panes.isNotEmpty() &&
+                PreviewRotationGeometry.arePanesCompatibleWithSurface(
+                    panesPreviewWidth = currentPanes.previewWidth,
+                    panesPreviewHeight = currentPanes.previewHeight,
+                    surfaceWidth = resolvedViewport.width,
+                    surfaceHeight = resolvedViewport.height
+                )
+            ) {
+                currentPanes.panes
+            } else {
+                emptyList()
+            }
+
+            compositor.draw(resolvedViewport, cameraMatrix, activePanes)
             checkEgl(eglSwapBuffers(display, window), "swap")
+
+            if (!resolution.usedFallback) {
+                settledActive = state.active
+                fallbackSyncTarget = null
+                fallbackSyncRetries = 0
+            } else if (state.active != null) {
+                // EGL still held the pre-resize buffer for this swap. Trigger up to 2 immediate
+                // redraws so the newly resized BufferQueue slot is dequeued without waiting for
+                // the next camera frame.
+                if (fallbackSyncTarget !== state.active) {
+                    fallbackSyncTarget = state.active
+                    fallbackSyncRetries = 0
+                }
+                if (fallbackSyncRetries < MAX_FALLBACK_SYNC_RETRIES) {
+                    fallbackSyncRetries += 1
+                    scheduleDrawOnWorker()
+                }
+            }
         } catch (e: RuntimeException) {
             fail(e)
         }
+    }
+
+    private fun queryEglSurfaceSize(): Boolean {
+        if (display == EGL_NO_DISPLAY || window == EGL_NO_SURFACE) return false
+        val okW = eglQuerySurface(display, window, EGL_WIDTH, eglSurfaceSize, 0)
+        val okH = eglQuerySurface(display, window, EGL_HEIGHT, eglSurfaceSize, 1)
+        return okW && okH && eglSurfaceSize[0] > 0 && eglSurfaceSize[1] > 0
     }
 
     private fun openWindow() {
@@ -136,5 +256,9 @@ internal class PreviewGlRenderer(private val output: SurfaceTexture, private val
         }
         surface?.release()
         surface = null
+    }
+
+    private companion object {
+        const val MAX_FALLBACK_SYNC_RETRIES = 2
     }
 }

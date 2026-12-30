@@ -67,13 +67,17 @@ class FrostedGlassOverlayView @JvmOverloads constructor(
 
     private fun updatePanes() {
         if (!::preview.isInitialized) return
+        val previewW = preview.width
+        val previewH = preview.height
         outline.rewind()
         val panes = ArrayList<GlassPane>(4)
         fun add(bounds: RectF, radius: Float) {
             // Winding fill avoids double tint where controls overlap. GL uses preview-local pixels.
             outline.addRoundRect(bounds, radius, radius, Path.Direction.CW)
-            panes.add(GlassPane(bounds.centerX() - preview.x, bounds.centerY() - preview.y,
-                bounds.width() / 2, bounds.height() / 2, radius))
+            if (previewW > 0 && previewH > 0) {
+                panes.add(GlassPane(bounds.centerX() - preview.x, bounds.centerY() - preview.y,
+                    bounds.width() / 2, bounds.height() / 2, radius))
+            }
         }
         fun control(view: View, pill: Boolean = false) {
             if (view.visibility != VISIBLE || view.width == 0 || view.height == 0 || view.alpha <= 0f) return
@@ -89,7 +93,11 @@ class FrostedGlassOverlayView @JvmOverloads constructor(
             wheel.offset(zoomDial.x, zoomDial.y)
             add(wheel, wheel.width() / 2)
         }
-        preview.glassPanes = panes
+        preview.glassPaneSnapshot = if (previewW > 0 && previewH > 0) {
+            GlassPaneSnapshot(previewW, previewH, panes)
+        } else {
+            GlassPaneSnapshot.EMPTY
+        }
         invalidate()
     }
 

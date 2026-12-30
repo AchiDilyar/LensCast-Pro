@@ -13,8 +13,8 @@ android {
         applicationId = "com.opencode.multilensipcam.pro"
         minSdk = 25
         targetSdk = 34
-        versionCode = 10001
-        versionName = "1.0.1"
+        versionCode = 10002
+        versionName = "1.0.2"
     }
 
     signingConfigs {

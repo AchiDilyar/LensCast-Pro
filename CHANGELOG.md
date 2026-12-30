@@ -2,6 +2,16 @@
 
 All notable releases of **全镜直播Pro (LensCast Pro)** are documented here.
 
+## [1.0.2] - 2026-12-30
+
+Low-latency RTSP streaming overhaul with locked RTCP A/V sync and atomic rotation preview stability for **全镜直播Pro (LensCast Pro)**.
+
+### Highlights
+
+- **RTSP A/V Sync Overhaul**: Unified `CLOCK_BOOTTIME` capture-time timestamps across Camera2 video (`SENSOR_INFO_TIMESTAMP_SOURCE` normalized) and 48 kHz AudioRecord (`AudioRecord.getTimestamp(TIMEBASE_BOOTTIME)` + AAC-LC priming compensation), plus RFC 3550 RTCP Sender Reports (`PT=200`) and `RTP-Info` over a shared NTP clock anchor — eliminating the ~100ms audio lag.
+- **RTSP Low-Latency Pipeline**: Added zero-B-frame Constrained Baseline H.264 encoder configuration (`KEY_MAX_B_FRAMES=0`, `KEY_LATENCY=1`, `KEY_LOW_LATENCY=1`), cold `DESCRIBE` SPS/PPS warmup, immediate IDR keyframe request on `PLAY`, 21.3ms 1024-sample audio frames with same-cycle AAC drain, isolated A/V outbound queues, tightened `SO_SNDBUF`, and clean interleaved RTCP RR skipping.
+- **Rotation Preview Stability Fix**: Eliminated the 1-frame squashed/misrotated preview flash during portrait↔landscape orientation switches by synchronizing preview transforms, EGL surface dimensions, and frosted glass panes atomically across rotations.
+
 ## [1.0.1] - 2026-12-30
 
 Camera HUD polish, tactile zoom feedback, and smarter focus & exposure control for **全镜直播Pro (LensCast Pro)**.
@@ -34,5 +44,6 @@ First public release of **全镜直播Pro (LensCast Pro)** — a free, open-sour
 - **Browser Web Console**: Open the phone's local Wi-Fi address on any computer to preview live, adjust camera settings remotely, take snapshots, and copy stream URLs.
 - **Standalone Package**: Installs cleanly alongside upstream [AlexTOOT/LensCast](https://github.com/AlexTOOT/LensCast) under `com.opencode.multilensipcam.pro`.
 
+[1.0.2]: https://github.com/AchiDilyar/LensCast/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/AchiDilyar/LensCast/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/AchiDilyar/LensCast/releases/tag/v1.0.0

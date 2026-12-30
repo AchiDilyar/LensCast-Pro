@@ -115,14 +115,16 @@ class StreamingSessionController(
         updateStatus("Streaming")
     }
 
-    fun restart(reason: String) {
+    fun restart(reason: String, restartAudio: Boolean = true) {
         if (isPreviewing) {
             openCamera(live = false)
             return
         }
         if (!isStreaming) return
         updateStatus(reason)
-        stopAudio()
+        if (restartAudio) {
+            stopAudio()
+        }
         start()
     }
 
@@ -145,14 +147,23 @@ class StreamingSessionController(
 
     fun handleH264StreamRequest(): Boolean {
         if (!isStreaming) return false
-        if (h264EnabledForSession) return true
+        if (h264EnabledForSession) {
+            streamer.requestSyncFrame()
+            return true
+        }
         h264EnabledForSession = true
         runOnUiThread {
             if (isStreaming) {
-                restart("H.264 stream requested")
+                restart("H.264 stream requested", restartAudio = false)
             }
         }
         return true
+    }
+
+    fun requestH264SyncFrame() {
+        if (isStreaming && h264EnabledForSession) {
+            streamer.requestSyncFrame()
+        }
     }
 
     fun stopH264AfterIdle(status: String) {
@@ -160,7 +171,7 @@ class StreamingSessionController(
         h264EnabledForSession = false
         runOnUiThread {
             if (isStreaming) {
-                restart(status)
+                restart(status, restartAudio = false)
             }
         }
     }

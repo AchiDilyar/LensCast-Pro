@@ -123,7 +123,9 @@ class MainActivity : AppCompatActivity() {
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
-            syncDisplayRotationLayout(animateIcons = true)
+            val activeDisplayId = currentDisplayId()
+            if (activeDisplayId != null && displayId != activeDisplayId) return
+            syncDisplayRotationLayout(animateIcons = true, allowDeferUntilWindowMatches = true)
         }
     }
 
@@ -160,6 +162,7 @@ class MainActivity : AppCompatActivity() {
         get() = ::streamingSession.isInitialized && streamingSession.h264EnabledForSession
     private val audioRetryHandler = Handler(Looper.getMainLooper())
     private val audioStartRetryRunnable = Runnable { retryAudioStreamingAfterStop() }
+    @Volatile
     private var audioStartRetryAttempts = 0
 
     private val batteryStatusReceiver = object : BroadcastReceiver() {
@@ -287,6 +290,13 @@ class MainActivity : AppCompatActivity() {
             mjpegOutputRotationProvider = ::currentMjpegOutputRotationDegrees,
             mjpegConsumerActive = { isStreaming && server.hasRecentMjpegClients(MJPEG_IDLE_GRACE_MS) }
         )
+        rtspServer.setKeyframeRequestHandler {
+            if (::streamingSession.isInitialized) {
+                streamingSession.requestH264SyncFrame()
+            } else if (::streamer.isInitialized) {
+                streamer.requestSyncFrame()
+            }
+        }
         audioStreamer = AudioStreamer(
             onAccessUnit = { accessUnit ->
                 server.updateAudio(accessUnit)
@@ -295,8 +305,14 @@ class MainActivity : AppCompatActivity() {
             onStatus = { status ->
                 lastAudioStatus = status
                 updateStatus(status)
+            },
+            onSampleRateChanged = { sampleRate ->
+                if (::rtspServer.isInitialized) {
+                    rtspServer.setAudioSampleRate(sampleRate)
+                }
             }
         )
+        rtspServer.setAudioSampleRate(audioStreamer.activeSampleRate)
         streamingSession = StreamingSessionController(
             repository = cameraRepository,
             server = server,
@@ -430,7 +446,7 @@ class MainActivity : AppCompatActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             applyImmersiveFullscreen()
-            syncDisplayRotationLayout(animateIcons = false)
+            syncDisplayRotationLayout(animateIcons = false, allowDeferUntilWindowMatches = true)
         }
     }
 
@@ -504,6 +520,23 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /**
+     * Reposition [binding.actionBar] without ever detaching [binding.viewfinder], so
+     * [AutoFitTextureView] keeps its SurfaceTexture, EGL context, and Camera2 session alive
+     * across 0° ↔ 270°, 90° ↔ 270°, and 0° ↔ 180° rotations.
+     */
+    private fun orderCameraShellChildren(actionBarFirst: Boolean) {
+        val shell = binding.cameraShell
+        val desiredActionIndex = if (actionBarFirst) 0 else shell.childCount - 1
+        if (shell.indexOfChild(binding.actionBar) == desiredActionIndex) return
+        shell.removeView(binding.actionBar)
+        if (actionBarFirst) {
+            shell.addView(binding.actionBar, 0)
+        } else {
+            shell.addView(binding.actionBar)
+        }
+    }
+
     private fun reorderChildren(parent: ViewGroup, desired: List<View>) {
         val alreadyOrdered = parent.childCount == desired.size &&
             desired.indices.all { index -> parent.getChildAt(index) === desired[index] }
@@ -513,14 +546,31 @@ class MainActivity : AppCompatActivity() {
     }
 
     // Seamless 4-edge physical-glass pinning + smooth delta in-place icon spin.
-    private fun syncDisplayRotationLayout(animateIcons: Boolean) {
+    private fun syncDisplayRotationLayout(
+        animateIcons: Boolean,
+        allowDeferUntilWindowMatches: Boolean = false
+    ) {
         val newRotation = currentDisplayRotation()
+        if (appliedLayoutRotation == newRotation) {
+            lastKnownDisplayRotation = newRotation
+            return
+        }
+        if (allowDeferUntilWindowMatches &&
+            PreviewRotationGeometry.shouldDeferDisplayRotationSync(
+                newRotation = newRotation,
+                appliedLayoutRotation = appliedLayoutRotation,
+                configOrientation = resources.configuration.orientation,
+                rootWidth = binding.previewStage.width,
+                rootHeight = binding.previewStage.height,
+                inMultiWindowMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode
+            )
+        ) {
+            return
+        }
+
         val oldRotation = lastKnownDisplayRotation
         val rotationChanged = appliedLayoutRotation != -1 && newRotation != oldRotation
-        val needsApply = appliedLayoutRotation != newRotation
         lastKnownDisplayRotation = newRotation
-        if (!needsApply) return
-
         appliedLayoutRotation = newRotation
 
         val paramForward = listOf(
@@ -539,7 +589,7 @@ class MainActivity : AppCompatActivity() {
             Surface.ROTATION_90 -> {
                 // Earpiece = LEFT, USB-C = RIGHT
                 binding.cameraShell.orientation = LinearLayout.HORIZONTAL
-                reorderChildren(binding.cameraShell, listOf(binding.viewfinder, binding.actionBar))
+                orderCameraShellChildren(actionBarFirst = false)
                 binding.viewfinder.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
 
                 binding.paramBar.orientation = LinearLayout.VERTICAL
@@ -604,7 +654,7 @@ class MainActivity : AppCompatActivity() {
             Surface.ROTATION_270 -> {
                 // Earpiece = RIGHT, USB-C = LEFT
                 binding.cameraShell.orientation = LinearLayout.HORIZONTAL
-                reorderChildren(binding.cameraShell, listOf(binding.actionBar, binding.viewfinder))
+                orderCameraShellChildren(actionBarFirst = true)
                 binding.viewfinder.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
 
                 binding.paramBar.orientation = LinearLayout.VERTICAL
@@ -669,7 +719,7 @@ class MainActivity : AppCompatActivity() {
             Surface.ROTATION_180 -> {
                 // Earpiece = BOTTOM, USB-C = TOP
                 binding.cameraShell.orientation = LinearLayout.VERTICAL
-                reorderChildren(binding.cameraShell, listOf(binding.actionBar, binding.viewfinder))
+                orderCameraShellChildren(actionBarFirst = true)
                 binding.viewfinder.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
 
                 binding.paramBar.orientation = LinearLayout.HORIZONTAL
@@ -736,7 +786,7 @@ class MainActivity : AppCompatActivity() {
             else -> {
                 // Surface.ROTATION_0: Earpiece = TOP, USB-C = BOTTOM
                 binding.cameraShell.orientation = LinearLayout.VERTICAL
-                reorderChildren(binding.cameraShell, listOf(binding.viewfinder, binding.actionBar))
+                orderCameraShellChildren(actionBarFirst = false)
                 binding.viewfinder.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
 
                 binding.paramBar.orientation = LinearLayout.HORIZONTAL
@@ -890,6 +940,15 @@ class MainActivity : AppCompatActivity() {
         )
         with(binding) {
             frostedGlassBackdrop.attach(previewView, paramBar, optionTray, manualFocusDock, zoomContainer, zoomDial)
+            previewStage.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                val newW = right - left
+                val newH = bottom - top
+                val oldW = oldRight - oldLeft
+                val oldH = oldBottom - oldTop
+                if ((newW != oldW || newH != oldH) && currentDisplayRotation() != appliedLayoutRotation) {
+                    syncDisplayRotationLayout(animateIcons = true, allowDeferUntilWindowMatches = false)
+                }
+            }
         }
 
         binding.previewView.onCameraReady = ::startLocalPreview
@@ -1547,6 +1606,9 @@ class MainActivity : AppCompatActivity() {
             cancelAudioStartRetry()
             return
         }
+        if (::rtspServer.isInitialized) {
+            rtspServer.setAudioSampleRate(audioStreamer.activeSampleRate)
+        }
         if (audioStreamer.isRunning) {
             cancelAudioStartRetry()
             return
@@ -1554,10 +1616,15 @@ class MainActivity : AppCompatActivity() {
         lastAudioStatus = "Audio starting"
         when (audioStreamer.start(AudioStreamConfig())) {
             AudioStartResult.STARTED,
-            AudioStartResult.ALREADY_RUNNING -> cancelAudioStartRetry()
+            AudioStartResult.ALREADY_RUNNING -> {
+                if (::rtspServer.isInitialized) {
+                    rtspServer.setAudioSampleRate(audioStreamer.activeSampleRate)
+                }
+                cancelAudioStartRetry()
+            }
             AudioStartResult.RETRY_AFTER_PREVIOUS_STOP -> scheduleAudioStartRetry()
         }
-        updateParameterSummary()
+        runOnUiThread { updateParameterSummary() }
     }
 
     private fun stopAudioStreaming() {
@@ -1579,7 +1646,7 @@ class MainActivity : AppCompatActivity() {
         if (!audioEnabled || !hasAudioPermission()) return
         if (audioStartRetryAttempts >= MAX_AUDIO_START_RETRY_ATTEMPTS) {
             lastAudioStatus = "Audio stopped; retry limit reached"
-            updateParameterSummary()
+            runOnUiThread { updateParameterSummary() }
             return
         }
         audioStartRetryAttempts += 1
@@ -1728,12 +1795,19 @@ class MainActivity : AppCompatActivity() {
         val displayDegrees = displayRotationDegrees(displayRotation)
         val landscape = displayRotation == Surface.ROTATION_90 || displayRotation == Surface.ROTATION_270
         val sensorIsPortrait = sensorOrientation == 90 || sensorOrientation == 270
-        val aspectW = if (!landscape && sensorIsPortrait) previewBufferSize.height else previewBufferSize.width
-        val aspectH = if (!landscape && sensorIsPortrait) previewBufferSize.width else previewBufferSize.height
+        val swapAspect = landscape != sensorIsPortrait
+        val aspectW = if (swapAspect) previewBufferSize.height else previewBufferSize.width
+        val aspectH = if (swapAspect) previewBufferSize.width else previewBufferSize.height
 
         updatePreviewFillMode()
-        binding.previewView.setAspectRatio(aspectW, aspectH)
-        binding.previewView.configurePreview(previewBufferSize.width, previewBufferSize.height, displayDegrees)
+        binding.previewView.configurePresentation(
+            aspectWidth = aspectW,
+            aspectHeight = aspectH,
+            bufferWidth = previewBufferSize.width,
+            bufferHeight = previewBufferSize.height,
+            displayRotationDegrees = displayDegrees,
+            sensorIsPortrait = sensorIsPortrait
+        )
     }
 
     private fun updatePreviewFillMode() {
@@ -1759,6 +1833,15 @@ class MainActivity : AppCompatActivity() {
             Surface.ROTATION_180 -> 180
             Surface.ROTATION_270 -> 270
             else -> 0
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun currentDisplayId(): Int? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display?.displayId
+        } else {
+            windowManager.defaultDisplay?.displayId
         }
     }
 

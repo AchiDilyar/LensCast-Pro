@@ -1,7 +1,7 @@
 package com.opencode.multilensipcam
 
 data class AudioStreamConfig(
-    val sampleRate: Int = 44_100,
+    val sampleRate: Int = DEFAULT_SAMPLE_RATE,
     val channelCount: Int = 1,
     val bitrate: Int = 64_000
 ) {
@@ -20,6 +20,12 @@ data class AudioStreamConfig(
             11_025 -> 10
             8_000 -> 11
             7_350 -> 12
-            else -> 4
+            else -> 3
         }
+
+    companion object {
+        const val DEFAULT_SAMPLE_RATE = 48_000
+        const val FALLBACK_SAMPLE_RATE = 44_100
+        const val AAC_FRAME_SAMPLES = 1_024
+    }
 }

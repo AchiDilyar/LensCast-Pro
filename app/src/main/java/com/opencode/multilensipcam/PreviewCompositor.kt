@@ -45,8 +45,11 @@ internal class PreviewCompositor(density: Float) {
     }
 
     fun draw(view: PreviewViewport, matrix: FloatArray, panes: List<GlassPane>) {
-        if (view !== lastViewport) {
-            coordinates.put(view.uv).rewind()
+        val last = lastViewport
+        if (last == null || (last !== view && (last.width != view.width || last.height != view.height || !last.uv.contentEquals(view.uv)))) {
+            coordinates.clear()
+            coordinates.put(view.uv)
+            coordinates.rewind()
             glVertexAttribPointer(1, 2, GL_FLOAT, false, 0, coordinates)
             resizeTargets(view)
             lastViewport = view
