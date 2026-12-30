@@ -2,6 +2,21 @@
 
 All notable releases of **全镜直播Pro (LensCast Pro)** are documented here.
 
+## [1.0.1] - 2026-12-30
+
+Camera HUD polish, tactile zoom feedback, and smarter focus & exposure control for **全镜直播Pro (LensCast Pro)**.
+
+### Highlights
+
+- **Real-Time GPU Frosted Glass HUD**: Added real-time GPU translucent frosted glass blur (`FrostedGlassOverlayView` / `PreviewGlRenderer`) across the top parameter bar, secondary option tray, zoom controls, and manual focus dock.
+- **Persistent Option Tray Across Rotations & Resolution Order**: Ordered portrait resolution choices left-to-right (`720P → 1080P → 4K`), and kept open secondary option trays (Resolution / Frame Rate / Quality) anchored to the same physical glass edge across screen rotations while smoothly rotating child controls in-place.
+- **Refined Tap-to-Focus & Long-Press Exposure Lock**:
+  - Updated the exposure sun indicator to a clean, borderless and backgroundless icon.
+  - Added long-press on the focus box to lock exposure gain via Camera2 `CONTROL_AE_LOCK`, keeping the highlighted focus frame and sun icon semi-transparently visible until unlocked.
+  - Tapping anywhere else unlocks AE lock and restores EV; unlocked EV adjustments also reset cleanly on the next tap anywhere.
+- **Zoom Haptic Feedback**: Added system-level haptic feedback for zoom stop buttons (silent when tapping the already active stop) and zoom wheel detents at `0.6×`, `1×`, `3×`, `6×`, and max `10×`.
+- **Redesigned Shutter & Live Indicator**: Updated the shutter button with a red radial gradient and refined the streaming timer capsule to `● 直播中` / `● LIVE`.
+
 ## [1.0.0] - 2026-12-30
 
 First public release of **全镜直播Pro (LensCast Pro)** — a free, open-source (~5 MB) Android wireless camera for OBS Studio and local networks.
@@ -19,4 +34,5 @@ First public release of **全镜直播Pro (LensCast Pro)** — a free, open-sour
 - **Browser Web Console**: Open the phone's local Wi-Fi address on any computer to preview live, adjust camera settings remotely, take snapshots, and copy stream URLs.
 - **Standalone Package**: Installs cleanly alongside upstream [AlexTOOT/LensCast](https://github.com/AlexTOOT/LensCast) under `com.opencode.multilensipcam.pro`.
 
+[1.0.1]: https://github.com/AchiDilyar/LensCast/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/AchiDilyar/LensCast/releases/tag/v1.0.0

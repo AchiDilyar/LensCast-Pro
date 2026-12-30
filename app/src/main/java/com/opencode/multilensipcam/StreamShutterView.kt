@@ -12,7 +12,7 @@ import android.view.animation.DecelerateInterpolator
 
 /**
  * Flagship camera streaming shutter control.
- * Idle: perfectly rotationally symmetric warm halo + hairline ring + centered radial Hasselblad Amber disc.
+ * Idle: perfectly rotationally symmetric crimson halo + hairline ring + centered radial red gradient disc.
  * Live (isSelected = true): crisp white hairline ring + obsidian core + rounded Live Crimson stop square.
  */
 class StreamShutterView @JvmOverloads constructor(
@@ -27,12 +27,7 @@ class StreamShutterView @JvmOverloads constructor(
         style = Paint.Style.STROKE
     }
 
-    private val amberRadial = RadialGradient(
-        0f, 0f, 34f * dp,
-        intArrayOf(0xFFFFB342.toInt(), 0xFFFF8C1A.toInt(), 0xFFFF6F08.toInt()),
-        floatArrayOf(0f, 0.72f, 1f),
-        Shader.TileMode.CLAMP
-    )
+    private var redRadial: RadialGradient? = null
     private var idleGlow: RadialGradient? = null
     private var liveGlow: RadialGradient? = null
     private var cachedGlowRadius = -1f
@@ -70,12 +65,19 @@ class StreamShutterView @JvmOverloads constructor(
         if (halfMin <= 0f) return
 
         val outerRingR = minOf(halfMin * 0.80f, 36f * dp)
+        val discR = (outerRingR - 4.8f * dp).coerceAtLeast(1f)
         val glowR = halfMin
         if (glowR != cachedGlowRadius) {
             cachedGlowRadius = glowR
+            redRadial = RadialGradient(
+                0f, 0f, discR,
+                intArrayOf(0xFFFF6459.toInt(), 0xFFFF3B30.toInt(), 0xFFD41E18.toInt()),
+                floatArrayOf(0f, 0.68f, 1f),
+                Shader.TileMode.CLAMP
+            )
             idleGlow = RadialGradient(
                 0f, 0f, glowR,
-                0x52FF8A1F, 0x00FF8A1F,
+                0x4AFF3B30, 0x00FF3B30,
                 Shader.TileMode.CLAMP
             )
             liveGlow = RadialGradient(
@@ -109,7 +111,7 @@ class StreamShutterView @JvmOverloads constructor(
             val corner = 6f * dp
             canvas.drawRoundRect(-stopHalf, -stopHalf, stopHalf, stopHalf, corner, corner, paint)
         } else {
-            // Idle state: obsidian recess + metallic hairline ring + rotationally symmetric amber radial disc
+            // Idle state: obsidian recess + metallic hairline ring + rotationally symmetric red radial disc
             paint.color = 0xFF181617.toInt()
             canvas.drawCircle(0f, 0f, outerRingR, paint)
 
@@ -117,8 +119,7 @@ class StreamShutterView @JvmOverloads constructor(
             strokePaint.strokeWidth = 1.6f * dp
             canvas.drawCircle(0f, 0f, outerRingR - 0.8f * dp, strokePaint)
 
-            val discR = outerRingR - 4.8f * dp
-            paint.shader = amberRadial
+            paint.shader = redRadial
             canvas.drawCircle(0f, 0f, discR, paint)
             paint.shader = null
 

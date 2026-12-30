@@ -1,17 +1,17 @@
 <p align="center">
-  <img src="./docs/assets/hero-banner.svg" width="100%" alt="LensCast Pro v1.0.0 — Free, open-source wireless Android camera for OBS and local network">
+  <img src="./docs/assets/hero-banner.svg" width="100%" alt="LensCast Pro v1.0.1 — Free, open-source wireless Android camera for OBS and local network">
 </p>
 
 <p align="center">
   <a href="./README.md">简体中文</a> ·
   <strong>English</strong> ·
   <a href="https://achidilyar.github.io/LensCast/">Website</a> ·
-  <a href="https://github.com/AchiDilyar/LensCast/releases/download/v1.0.0/LensCast-Pro-v1.0.0.apk">Download v1.0.0 APK</a> ·
+  <a href="https://github.com/AchiDilyar/LensCast/releases/download/v1.0.1/LensCast-Pro-v1.0.1.apk">Download v1.0.1 APK</a> ·
   <a href="./CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/AchiDilyar/LensCast/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-FF8A1F?style=flat-square&amp;labelColor=141418" alt="Release v1.0.0"></a>
+  <a href="https://github.com/AchiDilyar/LensCast/releases/tag/v1.0.1"><img src="https://img.shields.io/badge/Release-v1.0.1-FF8A1F?style=flat-square&amp;labelColor=141418" alt="Release v1.0.1"></a>
   <img src="https://img.shields.io/badge/APK-~5%20MB-26262E?style=flat-square&amp;labelColor=141418" alt="APK ~5 MB">
   <img src="https://img.shields.io/badge/Android-7.1%2B-26262E?style=flat-square&amp;labelColor=141418" alt="Android 7.1+">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-26262E?style=flat-square&amp;labelColor=141418" alt="Apache-2.0 License"></a>
@@ -35,13 +35,13 @@
 - **Free, Open-Source & Lightweight**: 100% free with no ads or subscriptions. The APK is only **~5 MB** and installs cleanly alongside the original app.
 - **Low-Latency Local Streaming**: Direct phone-to-PC streaming over your local Wi-Fi with no cloud relay for fast response and smooth playback.
 - **High Resolution & High Frame Rate**: Supports up to **4K / 120fps** (device dependent) with Low, Medium, and High quality presets.
-- **Feels Like a Native Camera**: Multi-lens rear zoom, front/rear camera switching, tap-to-focus & exposure control, flashlight, microphone, screen blackout mode, and optional info watermarks.
+- **Feels Like a Native Camera**: Real-time frosted glass HUD, multi-lens rear zoom with haptic detents, front/rear switching, tap-to-focus & long-press exposure lock, flashlight, microphone, screen blackout mode, and optional info watermarks.
 - **Browser Remote Control**: Open the local URL on your computer to preview live, adjust camera settings remotely, and take snapshots.
 
 ## Quick Start
 
-- **Direct APK Download**: [LensCast-Pro-v1.0.0.apk](https://github.com/AchiDilyar/LensCast/releases/download/v1.0.0/LensCast-Pro-v1.0.0.apk) (~5 MB · Android 7.1+)
-- **Releases**: [GitHub Releases](https://github.com/AchiDilyar/LensCast/releases/tag/v1.0.0) · **Website**: [achidilyar.github.io/LensCast](https://achidilyar.github.io/LensCast/)
+- **Direct APK Download**: [LensCast-Pro-v1.0.1.apk](https://github.com/AchiDilyar/LensCast/releases/download/v1.0.1/LensCast-Pro-v1.0.1.apk) (~5 MB · Android 7.1+)
+- **Releases**: [GitHub Releases](https://github.com/AchiDilyar/LensCast/releases/tag/v1.0.1) · **Website**: [achidilyar.github.io/LensCast](https://achidilyar.github.io/LensCast/)
 
 1. Install the APK on your Android phone and grant Camera permission (plus Microphone permission if you want audio).
 2. Pick your resolution, frame rate, and quality from the top bar, then tap the shutter button to go live.

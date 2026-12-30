@@ -94,6 +94,8 @@ class CameraStreamer(
     private var activeAfRegions: Array<MeteringRectangle>? = null
     private var activeAeRegions: Array<MeteringRectangle>? = null
     private var tapToFocusActive: Boolean = false
+    @Volatile
+    private var aeLocked: Boolean = false
     private val focusResetRunnable = Runnable { resetTapToFocusToContinuous() }
 
     fun start(config: CameraStreamConfig, textureView: SurfaceTexture) {
@@ -368,9 +370,12 @@ class CameraStreamer(
         focusMode: FocusMode,
         focusDistance: Float?,
         exposureCompensation: Int,
-        torchEnabled: Boolean
+        torchEnabled: Boolean,
+        exposureLocked: Boolean = aeLocked
     ) {
         val previousQuality = currentConfig?.streamQuality
+        val wasAeLocked = aeLocked
+        aeLocked = exposureLocked
         val qualityTier = StreamQualityTier.fromPercent(streamQuality)
         currentConfig = currentConfig?.copy(
             jpegQuality = qualityTier.jpegQuality,
@@ -387,6 +392,19 @@ class CameraStreamer(
                 backgroundHandler?.removeCallbacks(focusResetRunnable)
                 tapToFocusActive = false
                 activeAfRegions = null
+            }
+            if (wasAeLocked && !exposureLocked && !tapToFocusActive) {
+                activeAeRegions = null
+            }
+            rebuildRepeatingRequest()
+        }
+    }
+
+    fun setExposureLocked(locked: Boolean) {
+        aeLocked = locked
+        backgroundHandler?.post {
+            if (!locked && !tapToFocusActive) {
+                activeAeRegions = null
             }
             rebuildRepeatingRequest()
         }
@@ -924,7 +942,9 @@ class CameraStreamer(
         if (!tapToFocusActive && activeAfRegions == null && activeAeRegions == null) return
         tapToFocusActive = false
         activeAfRegions = null
-        activeAeRegions = null
+        if (!aeLocked) {
+            activeAeRegions = null
+        }
         if (captureSession != null && currentConfig != null) {
             rebuildRepeatingRequest()
         }
@@ -1099,6 +1119,10 @@ class CameraStreamer(
                 CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
                 exposureCompensation.coerceIn(exposureRange.lower, exposureRange.upper)
             )
+        }
+        val aeLockSupported = characteristics?.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) != false
+        if (aeLockSupported) {
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, aeLocked)
         }
         val maxAeRegions = characteristics?.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
         if (maxAeRegions > 0) {

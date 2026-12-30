@@ -13,7 +13,6 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraManager
 import android.hardware.display.DisplayManager
 import android.os.BatteryManager
@@ -28,7 +27,6 @@ import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.Surface
-import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -101,6 +99,7 @@ class MainActivity : AppCompatActivity() {
     private var selectedFocusMode: FocusMode = FocusMode.AUTO
     private var selectedFocusDistance: Float? = 0f
     private var selectedExposureCompensation: Int = 0
+    private var selectedExposureLocked: Boolean = false
     private var selectedTorchEnabled = false
     @Volatile
     private var selectedVideoOverlayEnabled = false
@@ -523,7 +522,6 @@ class MainActivity : AppCompatActivity() {
         if (!needsApply) return
 
         appliedLayoutRotation = newRotation
-        hud.dismiss()
 
         val paramForward = listOf(
             binding.flashButton,
@@ -600,7 +598,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 previewZoom.setEdge(DialEdge.RIGHT)
-                hud.setVerticalTray(true)
+                hud.setTrayLayout(vertical = true, reversed = true)
             }
 
             Surface.ROTATION_270 -> {
@@ -665,7 +663,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 previewZoom.setEdge(DialEdge.LEFT)
-                hud.setVerticalTray(true)
+                hud.setTrayLayout(vertical = true, reversed = false)
             }
 
             Surface.ROTATION_180 -> {
@@ -732,7 +730,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 previewZoom.setEdge(DialEdge.TOP)
-                hud.setVerticalTray(false)
+                hud.setTrayLayout(vertical = false, reversed = true)
             }
 
             else -> {
@@ -799,7 +797,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 previewZoom.setEdge(DialEdge.BOTTOM)
-                hud.setVerticalTray(false)
+                hud.setTrayLayout(vertical = false, reversed = false)
             }
         }
 
@@ -856,6 +854,7 @@ class MainActivity : AppCompatActivity() {
                 .start()
         }
         previewZoom.animateStopsFromDelta(startRot)
+        hud.animateOptionTrayFromDelta(startRot)
     }
 
     private fun resetIconRotations() {
@@ -875,6 +874,7 @@ class MainActivity : AppCompatActivity() {
             view.animate().cancel()
             view.rotation = 0f
         }
+        hud.resetOptionTrayRotations()
     }
 
     private fun bindUi() {
@@ -888,24 +888,18 @@ class MainActivity : AppCompatActivity() {
             select = ::selectPreviewZoom,
             onDismissOverlay = { hud.dismiss() }
         )
+        with(binding) {
+            frostedGlassBackdrop.attach(previewView, paramBar, optionTray, manualFocusDock, zoomContainer, zoomDial)
+        }
 
-        binding.previewView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                startLocalPreview()
+        binding.previewView.onCameraReady = ::startLocalPreview
+        binding.previewView.onCameraDetached = {
+            if (isStreaming) {
+                streamingSession.stop("Stopped")
+                rtspServer.closeActiveStreams()
+            } else {
+                streamingSession.releasePreview()
             }
-
-            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                if (isStreaming) {
-                    streamingSession.stop("Stopped")
-                    rtspServer.closeActiveStreams()
-                } else {
-                    streamingSession.releasePreview()
-                }
-                return true
-            }
-
-            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
-            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
         }
 
         onBackPressedDispatcher.addCallback(this) {
@@ -1061,6 +1055,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.focusExposureOverlay.onExposureLockChanged = { locked ->
+            selectedExposureLocked = locked
+            if (::streamer.isInitialized) {
+                streamer.setExposureLocked(locked)
+            }
+        }
+
         binding.blackoutButton.setOnClickListener {
             hud.dismiss()
             enterBlackoutMode()
@@ -1164,10 +1165,12 @@ class MainActivity : AppCompatActivity() {
         refreshSettingsPageLinks()
         syncSettingsPageWatermarkControls()
         binding.settingsPage.visibility = View.VISIBLE
+        binding.previewView.displayPaused = true
     }
 
     private fun closeSettingsPage() {
         binding.settingsPage.visibility = View.GONE
+        binding.previewView.displayPaused = blackoutOverlay != null
     }
 
     private fun refreshSettingsPageLinks() {
@@ -1275,7 +1278,8 @@ class MainActivity : AppCompatActivity() {
             exitManualFocusMode()
         } else {
             selectedFocusMode = FocusMode.MANUAL
-            binding.focusExposureOverlay.hideOverlay()
+            selectedExposureLocked = false
+            binding.focusExposureOverlay.clearLockAndHide()
             syncManualFocusDock()
             updateSessionInfo()
             pushRuntimeControlsIfStreaming()
@@ -1348,7 +1352,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startLocalPreview() {
-        if (inForeground && hasLoadedCameraOptions && hasCameraPermission() && binding.previewView.isAvailable) {
+        if (inForeground && hasLoadedCameraOptions && hasCameraPermission() && binding.previewView.cameraTexture != null) {
             streamingSession.preview()
         }
     }
@@ -1606,7 +1610,7 @@ class MainActivity : AppCompatActivity() {
         return StreamingStartRequest(
             cameraScanInProgress = cameraScanInProgress,
             option = option,
-            previewTexture = binding.previewView.surfaceTexture,
+            previewTexture = binding.previewView.cameraTexture,
             capabilities = capabilities,
             selectedOutputSize = selectedOutputSize,
             useFullMjpegSize = useFullMjpegSize,
@@ -1649,9 +1653,13 @@ class MainActivity : AppCompatActivity() {
         selectedOption = option
         selectedTorchEnabled = false
         selectedExposureCompensation = 0
+        selectedExposureLocked = false
         selectedFocusMode = FocusMode.AUTO
         selectedFocusDistance = 0f
-        binding.focusExposureOverlay.hideOverlay()
+        binding.focusExposureOverlay.clearLockAndHide()
+        if (::streamer.isInitialized) {
+            streamer.setExposureLocked(false)
+        }
         refreshControls(resetCameraSpecificValues = true)
     }
 
@@ -1780,7 +1788,8 @@ class MainActivity : AppCompatActivity() {
             focusMode = selectedFocusMode,
             focusDistance = runtimeControls.focusDistance,
             exposureCompensation = runtimeControls.exposureCompensation,
-            torchEnabled = runtimeControls.torchEnabled
+            torchEnabled = runtimeControls.torchEnabled,
+            exposureLocked = selectedExposureLocked
         )
     }
 
@@ -1966,7 +1975,12 @@ class MainActivity : AppCompatActivity() {
             cameraChanged = cameraChanged
         ) ?: return false
         selectedStreamQuality = selection.streamQuality
+        val enteringManualFocus = selection.focusMode == FocusMode.MANUAL && selectedFocusMode != FocusMode.MANUAL
         selectedFocusMode = selection.focusMode
+        if (enteringManualFocus) {
+            selectedExposureLocked = false
+            binding.focusExposureOverlay.clearLockAndHide()
+        }
         selectedZoomRatio = selection.zoomRatio
         selectedFocusDistance = selection.focusDistance
         selectedExposureCompensation = selection.exposureCompensation
@@ -2044,6 +2058,7 @@ class MainActivity : AppCompatActivity() {
         }, 3000L)
 
         blackoutOverlay = overlay
+        binding.previewView.displayPaused = true
         decor.addView(
             overlay,
             ViewGroup.LayoutParams(
@@ -2059,6 +2074,7 @@ class MainActivity : AppCompatActivity() {
         val overlay = blackoutOverlay ?: return
         (overlay.parent as? ViewGroup)?.removeView(overlay)
         blackoutOverlay = null
+        binding.previewView.displayPaused = binding.settingsPage.visibility == View.VISIBLE
         val restoredBrightness = previousScreenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         window.attributes = window.attributes.apply {
             screenBrightness = restoredBrightness

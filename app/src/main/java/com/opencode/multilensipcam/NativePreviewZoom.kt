@@ -43,6 +43,7 @@ class NativePreviewZoom(
     private var multiTouch = false
     private var evDragging = false
     private var dialOpen = false
+    private val detentTracker = ZoomDetentTracker()
 
     private val dismiss = Runnable { showDial(false) }
 
@@ -100,11 +101,16 @@ class NativePreviewZoom(
             this.isFrontFacing = isFrontFacing
             currentStops = cappedRange?.let { PreviewZoom.stops(it.lower, it.upper, isFrontFacing) }.orEmpty()
             if (cappedRange != null && cappedRange.upper > cappedRange.lower) {
-                binding.zoomDial.setLimits(cappedRange.lower, minOf(cappedRange.upper, PreviewZoom.MAX_ZOOM_RATIO))
+                val cappedUpper = minOf(cappedRange.upper, PreviewZoom.MAX_ZOOM_RATIO)
+                binding.zoomDial.setLimits(cappedRange.lower, cappedUpper)
+                detentTracker.configure(cappedRange.lower, cappedUpper, value ?: ratio)
             } else {
                 binding.zoomDial.setLimits(1f, 1f)
+                detentTracker.configure(1f, 1f, 1f)
             }
             rebuildStopButtons()
+        } else if (!dragging) {
+            detentTracker.reset(value ?: 1f)
         }
         update(value ?: 1f)
     }
@@ -141,7 +147,11 @@ class NativePreviewZoom(
                 tag = stop
                 // Single-tap ALWAYS snaps cleanly to stop and NEVER opens ZoomDialView.
                 setOnClickListener {
+                    val shouldHaptic = PreviewZoom.shouldTriggerStopHaptic(ratio, stop)
                     onDismissOverlay()
+                    if (shouldHaptic) {
+                        HapticFeedbackHelper.performZoomStopClick(context, this)
+                    }
                     select(stop)
                 }
                 setOnTouchListener(::touch)
@@ -205,6 +215,23 @@ class NativePreviewZoom(
         val limits = range
         val zoomAvailable = limits != null && limits.upper > limits.lower
 
+        // Coordinate focus-box long-press exposure lock before EV drag or zoom gestures.
+        if (onViewfinder && !multiTouch && !dragging && !dialOpen) {
+            if (binding.focusExposureOverlay.handleLongPressGesture(event)) {
+                if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    dragging = false
+                    multiTouch = false
+                    evDragging = false
+                }
+                return true
+            }
+        } else if (event.actionMasked == MotionEvent.ACTION_DOWN ||
+            event.actionMasked == MotionEvent.ACTION_POINTER_DOWN ||
+            event.actionMasked == MotionEvent.ACTION_CANCEL
+        ) {
+            binding.focusExposureOverlay.cancelPendingLongPress()
+        }
+
         // Coordinate upright vertical EV drag on viewfinder before zoom gestures when focus overlay is visible.
         if (onViewfinder && !multiTouch && !dragging) {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -221,6 +248,7 @@ class NativePreviewZoom(
                 if (binding.focusExposureOverlay.isOverlayVisible &&
                     binding.focusExposureOverlay.handleExposureDrag(event)
                 ) {
+                    binding.focusExposureOverlay.cancelPendingLongPress()
                     evDragging = true
                     return true
                 }
@@ -242,6 +270,7 @@ class NativePreviewZoom(
                 downX = event.rawX
                 downY = event.rawY
                 downRatio = ratio
+                detentTracker.reset(downRatio)
                 dragging = false
                 multiTouch = false
                 view.isPressed = onStopButton
@@ -280,7 +309,15 @@ class NativePreviewZoom(
                         binding.focusExposureOverlay.hideOverlay()
                         showDial(true)
                         val deltaDp = deltaPx / context.resources.displayMetrics.density
-                        select(PreviewZoom.drag(downRatio, deltaDp, limits!!.lower, limits.upper))
+                        val targetRatio = PreviewZoom.drag(downRatio, deltaDp, limits!!.lower, limits.upper)
+                        when (detentTracker.onZoomChanged(targetRatio)) {
+                            ZoomHapticEvent.DETENT_TICK ->
+                                HapticFeedbackHelper.performZoomDetentTick(context, binding.zoomDial)
+                            ZoomHapticEvent.MAX_ZOOM_REACHED ->
+                                HapticFeedbackHelper.performZoomMaxStop(context, binding.zoomDial)
+                            ZoomHapticEvent.NONE -> Unit
+                        }
+                        select(targetRatio)
                     }
                 }
             }

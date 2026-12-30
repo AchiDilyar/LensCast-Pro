@@ -3,6 +3,7 @@ package com.opencode.multilensipcam
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
@@ -23,12 +24,12 @@ enum class DialEdge {
 }
 
 /**
- * Viewfinder rule-of-thirds guides and OPPO-style logarithmic arc zoom wheel.
+ * Logarithmic arc zoom wheel above the viewfinder guides and glass.
  * Supports pinning to all 4 display edges ([DialEdge.BOTTOM], [DialEdge.RIGHT],
  * [DialEdge.LEFT], [DialEdge.TOP]) for seamless system-camera rotation under `fullSensor`.
- * Renders fixed 6 marks (0.6×, 1×, 2×, 3×, 6×, 10×) inside an isolated layer with a true
- * transparent feathered DST_OUT knockout behind the amber center readout, keeping the
- * uniform translucent frosted wheel backdrop untouched with zero dark spot or seam.
+ * The frosted glass wheel backdrop is painted by [FrostedGlassOverlayView] via [getWheelBounds];
+ * this view draws the crisp 1px arc rim, isolated tick/numeral layer with transparent DST_OUT
+ * feathered knockout behind the readout, and the amber center pointer & readout on top.
  */
 class ZoomDialView @JvmOverloads constructor(
     context: Context,
@@ -36,25 +37,23 @@ class ZoomDialView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
 
+    var onWheelVisibilityChanged: (() -> Unit)? = null
+
+    private data class WheelGeometry(
+        val cx: Float,
+        val cy: Float,
+        val radius: Float,
+        val readoutX: Float,
+        val readoutY: Float,
+        val labelInsetDp: Float
+    )
+
     private val dp = resources.displayMetrics.density
     private val amber = 0xFFFF8A1F.toInt()
-    private val frostedFill = 0xD6111114.toInt()
-    private val rimColor = 0x2AFFFFFF
-    private val gridColor = 0x22FFFFFF
+    private val rimColor = 0x2CFFFFFF
     private val minorTickColor = 0x66FFFFFF
     private val majorTickColor = 0xD9FFFFFF.toInt()
     private val textPrimary = 0xFFF5F5F7.toInt()
-
-    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        color = gridColor
-        strokeWidth = 0.6f * dp
-    }
-
-    private val wheelFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = frostedFill
-    }
 
     private val wheelRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -94,6 +93,7 @@ class ZoomDialView @JvmOverloads constructor(
         cachedMaskCx = Float.NaN
         cachedMaskCy = Float.NaN
         invalidate()
+        if (expanded) onWheelVisibilityChanged?.invoke()
     }
 
     fun setLandscape(landscape: Boolean) {
@@ -105,154 +105,108 @@ class ZoomDialView @JvmOverloads constructor(
 
     fun setLimits(low: Float, high: Float) {
         val cappedHigh = minOf(high, MAX_DIAL_ZOOM)
+        val wasEmpty = marks.isEmpty()
         if (low <= 0f || cappedHigh <= low) {
             marks = emptyList()
-            invalidate()
-            return
+        } else {
+            val ultrawide = if (low in 0.6f..0.99f) low else 0.6f
+            val fixedMarks = listOf(ultrawide, 1f, 2f, 3f, 6f, 10f)
+            marks = fixedMarks
+                .filter { it in low..cappedHigh }
+                .distinct()
+                .sorted()
+                .map { ln(it) to PreviewZoom.label(it) }
         }
-        val ultrawide = if (low in 0.6f..0.99f) low else 0.6f
-        val fixedMarks = listOf(ultrawide, 1f, 2f, 3f, 6f, 10f)
-        marks = fixedMarks
-            .filter { it in low..cappedHigh }
-            .distinct()
-            .sorted()
-            .map { ln(it) to PreviewZoom.label(it) }
         invalidate()
+        if (expanded && wasEmpty != marks.isEmpty()) {
+            onWheelVisibilityChanged?.invoke()
+        }
     }
 
     fun render(ratio: Float, showWheel: Boolean) {
         val clamped = ratio.coerceIn(0.1f, MAX_DIAL_ZOOM)
-        if (expanded == showWheel && value == clamped) return
+        val visibilityChanged = expanded != showWheel
+        if (!visibilityChanged && value == clamped) return
         value = clamped
         expanded = showWheel
         readout = PreviewZoom.label(value)
         invalidate()
+        if (visibilityChanged) {
+            onWheelVisibilityChanged?.invoke()
+        }
+    }
+
+    fun getWheelBounds(bounds: RectF): Boolean {
+        if (!expanded || marks.isEmpty() || width <= 0 || height <= 0) return false
+        val g = computeWheelGeometry()
+        bounds.set(g.cx - g.radius, g.cy - g.radius, g.cx + g.radius, g.cy + g.radius)
+        return true
     }
 
     override fun onDraw(canvas: Canvas) {
-        // Subtle rule-of-thirds viewfinder grid
-        for (i in 1..2) {
-            val x = width * i / 3f
-            val y = height * i / 3f
-            canvas.drawLine(x, 0f, x, height.toFloat(), gridPaint)
-            canvas.drawLine(0f, y, width.toFloat(), y, gridPaint)
-        }
-
         if (!expanded || marks.isEmpty()) return
+        val g = computeWheelGeometry()
         when (edge) {
-            DialEdge.BOTTOM -> drawBottomArc(canvas)
-            DialEdge.RIGHT -> drawRightArc(canvas)
-            DialEdge.LEFT -> drawLeftArc(canvas)
-            DialEdge.TOP -> drawTopArc(canvas)
+            DialEdge.BOTTOM -> drawWheelOverlay(canvas, g) { r, a -> g.cx + r * sin(a) to g.cy - r * cos(a) }
+            DialEdge.RIGHT -> drawWheelOverlay(canvas, g) { r, a -> g.cx - r * cos(a) to g.cy - r * sin(a) }
+            DialEdge.LEFT -> drawWheelOverlay(canvas, g) { r, a -> g.cx + r * cos(a) to g.cy + r * sin(a) }
+            DialEdge.TOP -> drawWheelOverlay(canvas, g) { r, a -> g.cx - r * sin(a) to g.cy + r * cos(a) }
         }
     }
 
-    // ROTATION_0 portrait: bottom-edge horizontal arc, 0.6× left .. 10× right
-    private fun drawBottomArc(canvas: Canvas) {
-        val arcDepth = minOf(128f * dp, height * 0.27f)
-        val radius = maxOf(250f * dp, width * 0.82f)
-        val cx = width / 2f
-        val cy = height - arcDepth + radius
-        val rimY = cy - radius
-        val readoutY = rimY + 46f * dp
-
-        drawWheelWithKnockout(
-            canvas = canvas,
-            cx = cx,
-            cy = cy,
-            radius = radius,
-            labelInsetDp = 46f,
-            readoutX = cx,
-            readoutY = readoutY,
-            pointAt = { r, a -> cx + r * sin(a) to cy - r * cos(a) }
-        )
+    private fun computeWheelGeometry(): WheelGeometry {
+        return when (edge) {
+            DialEdge.BOTTOM -> {
+                val arcDepth = minOf(128f * dp, height * 0.27f)
+                val radius = maxOf(250f * dp, width * 0.82f)
+                val cx = width / 2f
+                val cy = height - arcDepth + radius
+                val rimY = cy - radius
+                WheelGeometry(cx, cy, radius, cx, rimY + 46f * dp, 46f)
+            }
+            DialEdge.RIGHT -> {
+                val arcDepth = minOf(156f * dp, width * 0.30f)
+                val radius = maxOf(230f * dp, height * 0.78f)
+                val cx = width - arcDepth + radius
+                val cy = height / 2f
+                val rimX = cx - radius
+                WheelGeometry(cx, cy, radius, rimX + 54f * dp, cy, 52f)
+            }
+            DialEdge.LEFT -> {
+                val arcDepth = minOf(156f * dp, width * 0.30f)
+                val radius = maxOf(230f * dp, height * 0.78f)
+                val cx = arcDepth - radius
+                val cy = height / 2f
+                val rimX = cx + radius
+                WheelGeometry(cx, cy, radius, rimX - 54f * dp, cy, 52f)
+            }
+            DialEdge.TOP -> {
+                val arcDepth = minOf(128f * dp, height * 0.27f)
+                val radius = maxOf(250f * dp, width * 0.82f)
+                val cx = width / 2f
+                val cy = arcDepth - radius
+                val rimY = cy + radius
+                WheelGeometry(cx, cy, radius, cx, rimY - 46f * dp, 46f)
+            }
+        }
     }
 
-    // ROTATION_90 landscape CCW: right-edge vertical arc, 0.6× bottom .. 10× top
-    private fun drawRightArc(canvas: Canvas) {
-        val arcDepth = minOf(156f * dp, width * 0.30f)
-        val radius = maxOf(230f * dp, height * 0.78f)
-        val cx = width - arcDepth + radius
-        val cy = height / 2f
-        val rimX = cx - radius
-        val readoutX = rimX + 54f * dp
-
-        drawWheelWithKnockout(
-            canvas = canvas,
-            cx = cx,
-            cy = cy,
-            radius = radius,
-            labelInsetDp = 52f,
-            readoutX = readoutX,
-            readoutY = cy,
-            pointAt = { r, a -> cx - r * cos(a) to cy - r * sin(a) }
-        )
-    }
-
-    // ROTATION_270 landscape CW: left-edge vertical arc, 0.6× top .. 10× bottom
-    private fun drawLeftArc(canvas: Canvas) {
-        val arcDepth = minOf(156f * dp, width * 0.30f)
-        val radius = maxOf(230f * dp, height * 0.78f)
-        val cx = arcDepth - radius
-        val cy = height / 2f
-        val rimX = cx + radius
-        val readoutX = rimX - 54f * dp
-
-        drawWheelWithKnockout(
-            canvas = canvas,
-            cx = cx,
-            cy = cy,
-            radius = radius,
-            labelInsetDp = 52f,
-            readoutX = readoutX,
-            readoutY = cy,
-            pointAt = { r, a -> cx + r * cos(a) to cy + r * sin(a) }
-        )
-    }
-
-    // ROTATION_180 upside-down: top-edge horizontal arc, 0.6× right .. 10× left
-    private fun drawTopArc(canvas: Canvas) {
-        val arcDepth = minOf(128f * dp, height * 0.27f)
-        val radius = maxOf(250f * dp, width * 0.82f)
-        val cx = width / 2f
-        val cy = arcDepth - radius
-        val rimY = cy + radius
-        val readoutY = rimY - 46f * dp
-
-        drawWheelWithKnockout(
-            canvas = canvas,
-            cx = cx,
-            cy = cy,
-            radius = radius,
-            labelInsetDp = 46f,
-            readoutX = cx,
-            readoutY = readoutY,
-            pointAt = { r, a -> cx - r * sin(a) to cy + r * cos(a) }
-        )
-    }
-
-    private inline fun drawWheelWithKnockout(
+    private inline fun drawWheelOverlay(
         canvas: Canvas,
-        cx: Float,
-        cy: Float,
-        radius: Float,
-        labelInsetDp: Float,
-        readoutX: Float,
-        readoutY: Float,
+        g: WheelGeometry,
         pointAt: (r: Float, angle: Float) -> Pair<Float, Float>
     ) {
-        // 1. Uniform translucent frosted wheel backdrop & 1px rim directly on main canvas
-        canvas.drawCircle(cx, cy, radius, wheelFillPaint)
-        canvas.drawCircle(cx, cy, radius, wheelRimPaint)
+        // 1. Crisp 1px hairline arc rim (frosted glass fill is painted underneath by FrostedGlassOverlayView)
+        canvas.drawCircle(g.cx, g.cy, g.radius, wheelRimPaint)
 
         // 2. Isolated layer containing ONLY ticks & rotating scale numerals + transparent DST_OUT knockout
         val layerId = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
-        drawArcTicksAndMarks(canvas, radius, labelInsetDp, pointAt)
-        drawTransparentKnockout(canvas, readoutX, readoutY)
+        drawArcTicksAndMarks(canvas, g.radius, g.labelInsetDp, pointAt)
+        drawTransparentKnockout(canvas, g.readoutX, g.readoutY)
         canvas.restoreToCount(layerId)
 
         // 3. Crisp amber center pointer tick & upright current-zoom readout directly on top
-        drawCenterPointerAndReadout(canvas, radius, readoutX, readoutY, pointAt)
+        drawCenterPointerAndReadout(canvas, g.radius, g.readoutX, g.readoutY, pointAt)
     }
 
     private inline fun drawArcTicksAndMarks(

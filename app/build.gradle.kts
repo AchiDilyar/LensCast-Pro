@@ -13,8 +13,8 @@ android {
         applicationId = "com.opencode.multilensipcam.pro"
         minSdk = 25
         targetSdk = 34
-        versionCode = 10000
-        versionName = "1.0.0"
+        versionCode = 10001
+        versionName = "1.0.1"
     }
 
     signingConfigs {
@@ -43,6 +43,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        create("internal") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".internal"
+            versionNameSuffix = "-internal"
+            matchingFallbacks += "release"
         }
     }
 
@@ -152,5 +158,16 @@ tasks.matching { it.name == "assembleDebug" }.configureEach {
 tasks.matching { it.name == "assembleRelease" }.configureEach {
     doLast {
         archiveReleaseApkOutputs()
+    }
+}
+
+// Keep the internal build separate from the published APK and the debug archive.
+tasks.matching { it.name == "assembleInternal" }.configureEach {
+    doLast {
+        val apk = layout.buildDirectory.file("outputs/apk/internal/app-internal.apk").get().asFile
+        check(apk.isFile) { "Internal APK not found at $apk" }
+        val output = rootDir.resolve("LensCast-Pro-v${android.defaultConfig.versionName}-internal.apk")
+        apk.copyTo(output, overwrite = true)
+        logger.lifecycle("Archived internal APK: $output")
     }
 }

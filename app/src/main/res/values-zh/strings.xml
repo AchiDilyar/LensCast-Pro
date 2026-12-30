@@ -7,6 +7,7 @@
     <string name="cam_go_live">开始直播</string>
     <string name="cam_stop_live">结束直播</string>
     <string name="cam_live_badge">直播中</string>
+    <string name="cam_live_timer_format" formatted="false">● 直播中  %s</string>
     <string name="cam_ready_badge">待命</string>
     <string name="cam_rear">后置</string>
     <string name="cam_front">前置</string>

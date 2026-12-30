@@ -2,6 +2,7 @@
 
 import android.content.Context
 import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.util.AttributeSet
 import android.view.TextureView
 
@@ -16,6 +17,65 @@ class AutoFitTextureView @JvmOverloads constructor(
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0
 ) : TextureView(context, attrs, defStyleAttr) {
+    var onCameraReady: (() -> Unit)? = null
+    var onCameraDetached: (() -> Unit)? = null
+    var cameraTexture: SurfaceTexture? = null
+        private set
+
+    private var renderer: PreviewGlRenderer? = null
+    internal var glassPanes: List<GlassPane> = emptyList()
+        set(value) {
+            if (field == value) return
+            field = value
+            renderer?.panes = value
+        }
+
+    var displayPaused = false
+        set(value) {
+            field = value
+            renderer?.paused = value
+        }
+
+    init {
+        surfaceTextureListener = object : SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                val gl = PreviewGlRenderer(surface, resources.displayMetrics.density)
+                renderer = gl
+                gl.panes = glassPanes
+                gl.paused = displayPaused
+                setTransform(Matrix())
+                applyPreviewTransform()
+                gl.start { input ->
+                    // Ignore callbacks from a surface already replaced by rotation.
+                    if (renderer !== gl) return@start
+                    if (input == null) {
+                        // Unsupported or lost EGL context. Let Camera2 draw directly with tint only.
+                        if (cameraTexture != null) onCameraDetached?.invoke()
+                        renderer = null
+                        applyPreviewTransform()
+                    }
+                    cameraTexture = input ?: surface
+                    onCameraReady?.invoke()
+                }
+            }
+
+            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                cameraTexture = null
+                onCameraDetached?.invoke()
+                val gl = renderer ?: return true
+                renderer = null
+                gl.close()
+                return false // The GL thread releases the output after disconnecting EGL.
+            }
+
+            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                applyPreviewTransform()
+            }
+
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+        }
+    }
+
     private var ratioWidth = 9
     private var ratioHeight = 16
     private var bufferWidth = 0
@@ -94,11 +154,11 @@ class AutoFitTextureView @JvmOverloads constructor(
     }
 
     private fun applyPreviewTransform() {
-        if (width <= 0 || height <= 0 || bufferWidth <= 0 || bufferHeight <= 0) {
+        if (width <= 0 || height <= 0) {
             return
         }
-        if (rawTransform) {
-            setTransform(Matrix())
+        if (rawTransform || bufferWidth <= 0 || bufferHeight <= 0) {
+            applyTransform(Matrix())
             return
         }
 
@@ -123,6 +183,27 @@ class AutoFitTextureView @JvmOverloads constructor(
             postScale(scaleX, scaleY)
             postTranslate(centerX, centerY)
         }
-        setTransform(matrix)
+        applyTransform(matrix)
+    }
+
+    private fun applyTransform(matrix: Matrix) {
+        val gl = renderer
+        if (gl == null) {
+            setTransform(matrix)
+            return
+        }
+        // Apply the original TextureView transform during sampling, before any downsampling.
+        // Both passes now use display pixels, even when the camera axes are swapped.
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val uv = floatArrayOf(0f, h, w, h, 0f, 0f, w, 0f)
+        val inverse = Matrix()
+        if (!matrix.invert(inverse)) return
+        inverse.mapPoints(uv)
+        for (i in uv.indices step 2) {
+            uv[i] /= w
+            uv[i + 1] = 1f - uv[i + 1] / h
+        }
+        gl.viewport = PreviewViewport(width, height, uv)
     }
 }

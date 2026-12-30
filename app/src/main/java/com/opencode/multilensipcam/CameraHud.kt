@@ -10,11 +10,15 @@ import android.text.style.RelativeSizeSpan
 import android.util.Size
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.opencode.multilensipcam.databinding.ActivityMainBinding
+import java.util.Locale
+import kotlin.math.abs
 
 class CameraHud(
     private val binding: ActivityMainBinding,
@@ -27,25 +31,65 @@ class CameraHud(
         val enabled: Boolean = true
     )
 
+    data class TrayLayout(
+        val vertical: Boolean,
+        val reversed: Boolean
+    )
+
     private val amber = 0xFFFF8A1F.toInt()
     private val textPrimary = 0xFFF5F5F7.toInt()
-    private val textSecondary = 0xFF9898A0.toInt()
-    private val textMuted = 0xFF63636B.toInt()
+    // Small captions sit over the same translucent camera backdrop as the main labels.
+    private val textSecondary = 0xFFDADAE0.toInt()
+    private val spinInterpolator = DecelerateInterpolator()
 
     private var activeTrayKey: String? = null
+    private var activeTrayItems: List<ChoiceItem> = emptyList()
+    private var activeTrayIndex: Int = -1
+    private var activeTrayOnSelect: ((Int) -> Unit)? = null
     private var verticalTray = false
+    private var reversedTray = false
 
-    fun setVerticalTray(vertical: Boolean) {
-        if (verticalTray != vertical) {
-            verticalTray = vertical
-            dismiss()
-        }
+    fun setTrayLayout(vertical: Boolean, reversed: Boolean) {
+        val layoutChanged = verticalTray != vertical || reversedTray != reversed
+        verticalTray = vertical
+        reversedTray = reversed
         binding.optionTrayItems.orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
         binding.optionTrayItems.gravity = Gravity.CENTER
         if (vertical) {
             binding.optionTrayItems.setPadding(dp(8), dp(12), dp(8), dp(12))
         } else {
             binding.optionTrayItems.setPadding(dp(10), dp(10), dp(10), dp(10))
+        }
+        if (layoutChanged && isOptionTrayOpen()) {
+            renderActiveTray()
+        }
+    }
+
+    fun setVerticalTray(vertical: Boolean) {
+        setTrayLayout(vertical = vertical, reversed = reversedTray)
+    }
+
+    fun animateOptionTrayFromDelta(startRot: Float) {
+        if (abs(startRot) < 0.5f || !isOptionTrayOpen()) return
+        val container = binding.optionTrayItems
+        for (i in 0 until container.childCount) {
+            val child = container.getChildAt(i)
+            child.animate().cancel()
+            child.rotation = startRot
+            child.animate()
+                .rotation(0f)
+                .setDuration(220L)
+                .setInterpolator(spinInterpolator)
+                .start()
+        }
+    }
+
+    fun resetOptionTrayRotations() {
+        val container = binding.optionTrayItems
+        for (i in 0 until container.childCount) {
+            val child = container.getChildAt(i)
+            child.animate().cancel()
+            child.rotation = 0f
         }
     }
 
@@ -56,6 +100,9 @@ class CameraHud(
         binding.optionTray.visibility = View.GONE
         binding.optionTrayItems.removeAllViews()
         activeTrayKey = null
+        activeTrayItems = emptyList()
+        activeTrayIndex = -1
+        activeTrayOnSelect = null
         refreshTrayTriggerHighlights()
         return true
     }
@@ -77,6 +124,10 @@ class CameraHud(
         shutter.isSelected = live
         shutter.contentDescription = action
 
+        val liveFormat = "● ${localize("LIVE", "直播中")}  %s"
+        if (liveTimer.format != liveFormat) {
+            liveTimer.format = liveFormat
+        }
         if (live && liveTimer.visibility != View.VISIBLE) {
             liveTimer.base = SystemClock.elapsedRealtime()
             liveTimer.visibility = View.VISIBLE
@@ -166,13 +217,30 @@ class CameraHud(
             return
         }
 
+        activeTrayKey = key
+        activeTrayItems = items
+        activeTrayIndex = active
+        activeTrayOnSelect = onSelect
+        renderActiveTray()
+        binding.optionTray.visibility = View.VISIBLE
+        refreshTrayTriggerHighlights()
+    }
+
+    private fun renderActiveTray() {
+        val key = activeTrayKey ?: return
+        val items = activeTrayItems
+        val onSelect = activeTrayOnSelect ?: return
+        if (items.isEmpty()) return
+        val active = activeTrayIndex
+
         val context = binding.root.context
         val container = binding.optionTrayItems
         container.removeAllViews()
         container.orientation = if (verticalTray) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
 
-        items.forEachIndexed { index, item ->
-            val selected = index == active && item.enabled
+        val displayEntries = orderedTrayEntries(key, items, reversedTray)
+        displayEntries.forEach { (originalIndex, item) ->
+            val selected = originalIndex == active && item.enabled
             val cell = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
@@ -182,14 +250,14 @@ class CameraHud(
                 } else {
                     setPadding(dp(14), dp(4), dp(14), dp(2))
                 }
-                alpha = if (item.enabled) 1f else 0.40f
+                alpha = if (item.enabled) 1f else 0.56f
                 isEnabled = item.enabled
                 isClickable = item.enabled
                 isFocusable = item.enabled
                 if (item.enabled) {
                     setOnClickListener {
                         dismiss()
-                        if (index != active) onSelect(index)
+                        if (originalIndex != active) onSelect(originalIndex)
                     }
                 }
             }
@@ -221,7 +289,7 @@ class CameraHud(
                         gravity = Gravity.CENTER
                         maxLines = 1
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-                        setTextColor(if (selected) amber else textMuted)
+                        setTextColor(if (selected) amber else textSecondary)
                     },
                     LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -258,10 +326,7 @@ class CameraHud(
             }
             container.addView(cell, cellParams)
         }
-
-        activeTrayKey = key
-        binding.optionTray.visibility = View.VISIBLE
-        refreshTrayTriggerHighlights()
+        binding.optionTray.requestLayout()
     }
 
     private fun refreshTrayTriggerHighlights() {
@@ -313,5 +378,54 @@ class CameraHud(
         const val TRAY_SIZE = "size"
         const val TRAY_RATE = "rate"
         const val TRAY_QUALITY = "quality"
+
+        internal fun trayLayoutForRotation(surfaceRotation: Int): TrayLayout = when (surfaceRotation) {
+            Surface.ROTATION_90 -> TrayLayout(vertical = true, reversed = true)
+            Surface.ROTATION_270 -> TrayLayout(vertical = true, reversed = false)
+            Surface.ROTATION_180 -> TrayLayout(vertical = false, reversed = true)
+            else -> TrayLayout(vertical = false, reversed = false)
+        }
+
+        internal fun orderedTrayEntries(
+            key: String,
+            items: List<ChoiceItem>,
+            reversed: Boolean
+        ): List<IndexedValue<ChoiceItem>> {
+            val indexed = items.withIndex().toList()
+            val canonical = if (key == TRAY_SIZE) {
+                indexed.sortedWith(
+                    compareBy<IndexedValue<ChoiceItem>>(
+                        { resolutionSortKey(it.value).first },
+                        { resolutionSortKey(it.value).second }
+                    )
+                )
+            } else {
+                indexed
+            }
+            return if (reversed) canonical.asReversed() else canonical
+        }
+
+        private fun resolutionSortKey(item: ChoiceItem): Pair<Int, Long> {
+            parseDimensions(item.subtitle)?.let { (w, h) -> return h to (w.toLong() * h.toLong()) }
+            parseDimensions(item.label)?.let { (w, h) -> return h to (w.toLong() * h.toLong()) }
+            val normalized = item.label.trim().uppercase(Locale.US)
+            val height = when {
+                normalized == "8K" -> 4320
+                normalized == "4K" -> 2160
+                normalized == "2K" -> 1440
+                normalized.endsWith("P") -> normalized.dropLast(1).toIntOrNull()
+                else -> null
+            } ?: Int.MAX_VALUE
+            return height to height.toLong()
+        }
+
+        private fun parseDimensions(raw: String?): Pair<Int, Int>? {
+            if (raw.isNullOrBlank()) return null
+            val parts = raw.split('x', 'X', '×')
+            if (parts.size != 2) return null
+            val width = parts[0].trim().toIntOrNull() ?: return null
+            val height = parts[1].trim().toIntOrNull() ?: return null
+            return if (width > 0 && height > 0) width to height else null
+        }
     }
 }

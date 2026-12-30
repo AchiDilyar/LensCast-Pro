@@ -30,6 +30,14 @@
                 android:layout_height="match_parent"
                 android:layout_gravity="center" />
 
+            <!-- Unified real-time frosted glass blur + #8C101014 tint across all preview-overlaid surfaces -->
+            <com.opencode.multilensipcam.FrostedGlassOverlayView
+                android:id="@+id/frostedGlassBackdrop"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clickable="false"
+                android:focusable="false" />
+
             <com.opencode.multilensipcam.FocusExposureOverlayView
                 android:id="@+id/focusExposureOverlay"
                 android:layout_width="match_parent"
@@ -42,13 +50,13 @@
                 android:layout_width="match_parent"
                 android:layout_height="match_parent" />
 
-            <!-- Overlaid translucent parameter bar (52dp height in portrait, 52dp width in landscape) -->
+            <!-- Overlaid translucent parameter bar (frosted glass painted by frostedGlassBackdrop) -->
             <LinearLayout
                 android:id="@+id/paramBar"
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
                 android:layout_gravity="top"
-                android:background="#8008080A"
+                android:background="@android:color/transparent"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center_vertical"
@@ -112,18 +120,19 @@
                 android:layout_gravity="top|center_horizontal"
                 android:layout_marginTop="60dp"
                 android:background="@drawable/bg_live_pill"
-                android:format="●  %s"
+                android:format="@string/cam_live_timer_format"
+                android:maxLines="1"
                 android:textColor="@color/obsidian_text_primary"
                 android:visibility="gone" />
 
-            <!-- Inline Option Tray directly below 52dp paramBar -->
+            <!-- Inline Option Tray directly below 52dp paramBar (frosted glass painted by frostedGlassBackdrop) -->
             <FrameLayout
                 android:id="@+id/optionTray"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_gravity="top"
                 android:layout_marginTop="52dp"
-                android:background="#F00D0D10"
+                android:background="@android:color/transparent"
                 android:clickable="true"
                 android:focusable="true"
                 android:visibility="gone">
@@ -131,7 +140,8 @@
                 <LinearLayout
                     android:id="@+id/optionTrayItems"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
+                    android:layout_gravity="center"
                     android:gravity="center"
                     android:orientation="horizontal"
                     android:paddingStart="10dp"

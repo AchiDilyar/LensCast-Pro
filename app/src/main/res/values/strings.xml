@@ -7,6 +7,7 @@
     <string name="cam_go_live">Go Live</string>
     <string name="cam_stop_live">Stop Live</string>
     <string name="cam_live_badge">LIVE</string>
+    <string name="cam_live_timer_format" formatted="false">● LIVE  %s</string>
     <string name="cam_ready_badge">STANDBY</string>
     <string name="cam_rear">Rear</string>
     <string name="cam_front">Front</string>
@@ -63,16 +64,17 @@
 
     <!-- Legacy compatibility keys -->
     <string name="ui_blackout_mode">Blackout power-save mode</string>
-    <string name="ui_start_streaming_en">Go Live</string>
-    <string name="ui_start_streaming_zh">开始直播</string>
-    <string name="ui_stop_streaming_en">Stop Live</string>
-    <string name="ui_stop_streaming_zh">结束直播</string>
-    <string name="ui_resolution_en">Resolution</string>
-    <string name="ui_resolution_zh">分辨率</string>
-    <string name="ui_frame_rate_en">Frame rate</string>
-    <string name="ui_frame_rate_zh">帧率</string>
-    <string name="ui_stream_quality_en">Quality</string>
-    <string name="ui_stream_quality_zh">画质</string>
-    <string name="ui_video_overlay_en">Info Watermark</string>
-    <string name="ui_video_overlay_zh">信息水印</string>
+    <!-- Language-specific compatibility keys must keep their original language in every locale. -->
+    <string name="ui_start_streaming_en" translatable="false">Go Live</string>
+    <string name="ui_start_streaming_zh" translatable="false">开始直播</string>
+    <string name="ui_stop_streaming_en" translatable="false">Stop Live</string>
+    <string name="ui_stop_streaming_zh" translatable="false">结束直播</string>
+    <string name="ui_resolution_en" translatable="false">Resolution</string>
+    <string name="ui_resolution_zh" translatable="false">分辨率</string>
+    <string name="ui_frame_rate_en" translatable="false">Frame rate</string>
+    <string name="ui_frame_rate_zh" translatable="false">帧率</string>
+    <string name="ui_stream_quality_en" translatable="false">Quality</string>
+    <string name="ui_stream_quality_zh" translatable="false">画质</string>
+    <string name="ui_video_overlay_en" translatable="false">Info Watermark</string>
+    <string name="ui_video_overlay_zh" translatable="false">信息水印</string>
 </resources>

@@ -9,8 +9,10 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Build
 import android.util.AttributeSet
 import android.util.Range
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -19,8 +21,179 @@ import android.view.animation.OvershootInterpolator
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+internal data class FocusExposureTransition(
+    val overlayVisible: Boolean,
+    val exposureLocked: Boolean,
+    val currentExposure: Int,
+    val exposureChanged: Boolean = false,
+    val lockChanged: Boolean = false,
+    val shouldScheduleAutoHide: Boolean = false,
+    val shouldSettleLockedAlpha: Boolean = false
+)
+
+/**
+ * Pure Kotlin state machine for focus reticle visibility, AE lock/unlock, and exposure restoration.
+ */
+internal class FocusExposureStateMachine {
+    var overlayVisible: Boolean = false
+        private set
+    var exposureLocked: Boolean = false
+        private set
+    var currentExposure: Int = 0
+        private set
+
+    private var minExposure: Int = 0
+    private var maxExposure: Int = 0
+    private var hasRange: Boolean = false
+
+    val hasExposureRange: Boolean
+        get() = hasRange
+
+    fun baselineExposure(): Int {
+        return if (hasRange) 0.coerceIn(minExposure, maxExposure) else 0
+    }
+
+    fun configureExposure(min: Int?, max: Int?, current: Int) {
+        if (min != null && max != null && max > min) {
+            minExposure = min
+            maxExposure = max
+            hasRange = true
+            currentExposure = current.coerceIn(min, max)
+        } else {
+            minExposure = 0
+            maxExposure = 0
+            hasRange = false
+            currentExposure = 0
+        }
+    }
+
+    fun onSingleTap(): FocusExposureTransition {
+        val wasLocked = exposureLocked
+        exposureLocked = false
+
+        val baseline = baselineExposure()
+        val exposureChanged = currentExposure != baseline
+        currentExposure = baseline
+
+        overlayVisible = true
+        return FocusExposureTransition(
+            overlayVisible = overlayVisible,
+            exposureLocked = exposureLocked,
+            currentExposure = currentExposure,
+            exposureChanged = exposureChanged,
+            lockChanged = wasLocked,
+            shouldScheduleAutoHide = true,
+            shouldSettleLockedAlpha = false
+        )
+    }
+
+    fun onLongPressFocusBox(): FocusExposureTransition {
+        if (!overlayVisible) {
+            return FocusExposureTransition(
+                overlayVisible = false,
+                exposureLocked = exposureLocked,
+                currentExposure = currentExposure
+            )
+        }
+        val lockChanged = !exposureLocked
+        exposureLocked = true
+        return FocusExposureTransition(
+            overlayVisible = true,
+            exposureLocked = true,
+            currentExposure = currentExposure,
+            exposureChanged = false,
+            lockChanged = lockChanged,
+            shouldScheduleAutoHide = false,
+            shouldSettleLockedAlpha = true
+        )
+    }
+
+    fun onExposureDragChanged(targetExposure: Int): FocusExposureTransition {
+        if (!overlayVisible || !hasRange) {
+            return FocusExposureTransition(
+                overlayVisible = overlayVisible,
+                exposureLocked = exposureLocked,
+                currentExposure = currentExposure
+            )
+        }
+        val clamped = targetExposure.coerceIn(minExposure, maxExposure)
+        val changed = clamped != currentExposure
+        currentExposure = clamped
+        return FocusExposureTransition(
+            overlayVisible = overlayVisible,
+            exposureLocked = exposureLocked,
+            currentExposure = currentExposure,
+            exposureChanged = changed,
+            lockChanged = false,
+            shouldScheduleAutoHide = false,
+            shouldSettleLockedAlpha = false
+        )
+    }
+
+    fun onExposureDragEnded(): FocusExposureTransition {
+        if (!overlayVisible) {
+            return FocusExposureTransition(
+                overlayVisible = false,
+                exposureLocked = exposureLocked,
+                currentExposure = currentExposure
+            )
+        }
+        return FocusExposureTransition(
+            overlayVisible = true,
+            exposureLocked = exposureLocked,
+            currentExposure = currentExposure,
+            exposureChanged = false,
+            lockChanged = false,
+            shouldScheduleAutoHide = !exposureLocked,
+            shouldSettleLockedAlpha = exposureLocked
+        )
+    }
+
+    fun onAutoHide(): FocusExposureTransition {
+        if (exposureLocked) {
+            return FocusExposureTransition(
+                overlayVisible = overlayVisible,
+                exposureLocked = true,
+                currentExposure = currentExposure,
+                shouldScheduleAutoHide = false,
+                shouldSettleLockedAlpha = false
+            )
+        }
+        // Keep currentExposure intact so a subsequent tap restores exposure back to baseline (0).
+        overlayVisible = false
+        return FocusExposureTransition(
+            overlayVisible = false,
+            exposureLocked = false,
+            currentExposure = currentExposure
+        )
+    }
+
+    fun onHideOverlay(force: Boolean): FocusExposureTransition {
+        if (!force && exposureLocked) {
+            return FocusExposureTransition(
+                overlayVisible = overlayVisible,
+                exposureLocked = true,
+                currentExposure = currentExposure,
+                lockChanged = false,
+                shouldSettleLockedAlpha = overlayVisible
+            )
+        }
+        val wasLocked = exposureLocked
+        exposureLocked = false
+        overlayVisible = false
+        return FocusExposureTransition(
+            overlayVisible = false,
+            exposureLocked = false,
+            currentExposure = currentExposure,
+            exposureChanged = false,
+            lockChanged = wasLocked
+        )
+    }
+}
 
 /**
  * Flagship camera tap-to-focus reticle and right-side vertical EV compensation rail.
@@ -34,14 +207,22 @@ class FocusExposureOverlayView @JvmOverloads constructor(
 
     var onTapToFocus: ((normalizedX: Float, normalizedY: Float) -> Unit)? = null
     var onExposureChanged: ((exposureIndex: Int) -> Unit)? = null
+    var onExposureLockChanged: ((locked: Boolean) -> Unit)? = null
+
+    private val stateMachine = FocusExposureStateMachine()
 
     val isOverlayVisible: Boolean
-        get() = overlayVisible && overlayAlpha > 0.01f
+        get() = stateMachine.overlayVisible && overlayAlpha > 0.01f
+
+    val isExposureLocked: Boolean
+        get() = stateMachine.exposureLocked
 
     private val dp = resources.displayMetrics.density
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val longPressTimeoutMs = ViewConfiguration.getLongPressTimeout().toLong()
 
     private val amber = 0xFFFF8A1F.toInt()
+    private val lockedHighlightAmber = 0xFFFFC145.toInt()
     private val railIdleColor = 0x70FFFFFF
     private val badgeBgColor = 0xD016161A.toInt()
     private val badgeBorderColor = 0x66FF8A1F
@@ -50,6 +231,7 @@ class FocusExposureOverlayView @JvmOverloads constructor(
     private val boxSizePx = 64f * dp
     private val boxHalfPx = boxSizePx / 2f
     private val boxRadiusPx = 6f * dp
+    private val boxHitPadPx = 10f * dp
     private val tickLenPx = 5f * dp
     private val railHeightPx = 120f * dp
     private val railOffsetPx = 22f * dp
@@ -62,6 +244,20 @@ class FocusExposureOverlayView @JvmOverloads constructor(
         strokeWidth = 1.6f * dp
         strokeCap = Paint.Cap.ROUND
         color = amber
+    }
+
+    private val lockedInnerBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.0f * dp
+        strokeCap = Paint.Cap.ROUND
+        color = lockedHighlightAmber
+    }
+
+    private val lockedGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 5.0f * dp
+        strokeCap = Paint.Cap.ROUND
+        color = lockedHighlightAmber
     }
 
     private val shadowStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -80,11 +276,6 @@ class FocusExposureOverlayView @JvmOverloads constructor(
     private val sunFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = amber
-    }
-
-    private val sunBackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = 0x99000000.toInt()
     }
 
     private val badgeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -107,20 +298,20 @@ class FocusExposureOverlayView @JvmOverloads constructor(
     }
 
     private val rectF = RectF()
+    private val innerRectF = RectF()
     private val badgeRectF = RectF()
 
     private var exposureRange: Range<Int>? = null
     private var exposureStep: Float = 0.33333334f
-    private var currentExposure: Int = 0
 
     private var focusX = 0f
     private var focusY = 0f
-    private var overlayVisible = false
     private var overlayAlpha = 0f
     private var boxScale = 1f
 
     private var scaleAnimator: ValueAnimator? = null
     private var fadeAnimator: ValueAnimator? = null
+    private var animatingToLockedAlpha = false
 
     private var evCandidate = false
     private var evDragging = false
@@ -128,13 +319,21 @@ class FocusExposureOverlayView @JvmOverloads constructor(
     private var dragStartY = 0f
     private var dragStartExposure = 0
 
+    private var longPressPending = false
+    private var longPressConsumed = false
+    private var longPressDownX = 0f
+    private var longPressDownY = 0f
+
     private val autoHideRunnable = Runnable { fadeOutOverlay() }
+    private val settleLockedAlphaRunnable = Runnable { animateToLockedAlpha() }
+    private val longPressRunnable = Runnable { onLongPressTriggered() }
 
     fun configureExposure(range: Range<Int>?, step: Float, current: Int) {
-        exposureRange = range?.takeIf { it.upper > it.lower }
+        val validRange = range?.takeIf { it.upper > it.lower }
+        exposureRange = validRange
         exposureStep = if (step > 0f) step else 0.33333334f
-        currentExposure = exposureRange?.let { current.coerceIn(it.lower, it.upper) } ?: 0
-        if (overlayVisible) invalidate()
+        stateMachine.configureExposure(validRange?.lower, validRange?.upper, current)
+        if (stateMachine.overlayVisible) invalidate()
     }
 
     /** Retained as a no-op under true OS-level fullSensor rotation. */
@@ -146,10 +345,11 @@ class FocusExposureOverlayView @JvmOverloads constructor(
         focusX = viewX.coerceIn(margin, (width - margin).coerceAtLeast(margin))
         focusY = viewY.coerceIn(margin, (height - margin).coerceAtLeast(margin))
 
+        cancelPendingLongPress()
         cancelAnimators()
         removeCallbacks(autoHideRunnable)
+        removeCallbacks(settleLockedAlphaRunnable)
 
-        overlayVisible = true
         overlayAlpha = 1f
         boxScale = 1.28f
 
@@ -163,23 +363,53 @@ class FocusExposureOverlayView @JvmOverloads constructor(
             start()
         }
         invalidate()
-        scheduleAutoHide()
+        if (!stateMachine.exposureLocked) {
+            scheduleAutoHide()
+        }
     }
 
-    fun hideOverlay() {
-        removeCallbacks(autoHideRunnable)
-        cancelAnimators()
+    fun hideOverlay(force: Boolean = false) {
+        cancelPendingLongPress()
         evCandidate = false
+        val wasDragging = evDragging
         evDragging = false
-        overlayVisible = false
+
+        val transition = stateMachine.onHideOverlay(force)
+        if (!force && transition.exposureLocked) {
+            if ((wasDragging || overlayAlpha > LOCKED_ALPHA + 0.01f) && !animatingToLockedAlpha) {
+                scheduleSettleLockedAlpha(delayMs = 0L)
+            }
+            invalidate()
+            return
+        }
+
+        removeCallbacks(autoHideRunnable)
+        removeCallbacks(settleLockedAlphaRunnable)
+        cancelAnimators()
         overlayAlpha = 0f
+        if (transition.lockChanged) {
+            onExposureLockChanged?.invoke(false)
+        }
         invalidate()
+    }
+
+    fun clearLockAndHide() {
+        hideOverlay(force = true)
     }
 
     fun handleSingleTap(x: Float, y: Float) {
         if (width <= 0 || height <= 0) return
         val clampedX = x.coerceIn(0f, width.toFloat())
         val clampedY = y.coerceIn(0f, height.toFloat())
+
+        val transition = stateMachine.onSingleTap()
+        if (transition.lockChanged) {
+            onExposureLockChanged?.invoke(false)
+        }
+        if (transition.exposureChanged) {
+            onExposureChanged?.invoke(transition.currentExposure)
+        }
+
         showFocusAt(clampedX, clampedY)
         onTapToFocus?.invoke(
             (clampedX / width.toFloat()).coerceIn(0f, 1f),
@@ -188,11 +418,85 @@ class FocusExposureOverlayView @JvmOverloads constructor(
     }
 
     /**
+     * Tracks a long press inside the currently visible focus box to lock exposure gain.
+     * Returns true once the long press triggers so callers consume the rest of the gesture
+     * without firing single-tap or EV drag on finger lift.
+     */
+    fun handleLongPressGesture(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                cancelPendingLongPress()
+                longPressConsumed = false
+                if (stateMachine.overlayVisible && overlayAlpha > 0.05f && isPointInFocusBoxHitZone(event.x, event.y)) {
+                    longPressPending = true
+                    longPressDownX = event.x
+                    longPressDownY = event.y
+                    // Pause auto-hide while the user is holding the focus box.
+                    if (!stateMachine.exposureLocked) {
+                        removeCallbacks(autoHideRunnable)
+                        fadeAnimator?.cancel()
+                        overlayAlpha = 1f
+                        invalidate()
+                    }
+                    postDelayed(longPressRunnable, longPressTimeoutMs)
+                }
+                return false
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                val hadPending = longPressPending
+                cancelPendingLongPress()
+                longPressConsumed = false
+                if (hadPending && stateMachine.overlayVisible && !stateMachine.exposureLocked) {
+                    scheduleAutoHide()
+                }
+                return false
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (longPressConsumed) return true
+                if (longPressPending) {
+                    if (event.pointerCount > 1 ||
+                        hypot(event.x - longPressDownX, event.y - longPressDownY) > touchSlop
+                    ) {
+                        cancelPendingLongPress()
+                        if (stateMachine.overlayVisible && !stateMachine.exposureLocked && !evDragging) {
+                            scheduleAutoHide()
+                        }
+                    }
+                }
+                return false
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val wasConsumed = longPressConsumed
+                val hadPending = longPressPending
+                cancelPendingLongPress()
+                longPressConsumed = false
+                if (wasConsumed) return true
+                if (hadPending &&
+                    stateMachine.overlayVisible &&
+                    !stateMachine.exposureLocked
+                ) {
+                    scheduleAutoHide()
+                }
+                return false
+            }
+        }
+        return false
+    }
+
+    fun cancelPendingLongPress() {
+        longPressPending = false
+        removeCallbacks(longPressRunnable)
+    }
+
+    /**
      * Coordinates vertical exposure dragging without stealing single-taps or multi-touch pinch zoom.
      */
     fun handleExposureDrag(event: MotionEvent): Boolean {
         val range = exposureRange ?: return false
-        if (!overlayVisible || overlayAlpha < 0.05f) {
+        if (!stateMachine.overlayVisible || overlayAlpha < 0.05f) {
             evCandidate = false
             evDragging = false
             return false
@@ -205,7 +509,7 @@ class FocusExposureOverlayView @JvmOverloads constructor(
                 if (evCandidate) {
                     dragStartX = event.x
                     dragStartY = event.y
-                    dragStartExposure = currentExposure
+                    dragStartExposure = stateMachine.currentExposure
                 }
                 return false
             }
@@ -214,7 +518,12 @@ class FocusExposureOverlayView @JvmOverloads constructor(
                 evCandidate = false
                 if (evDragging) {
                     evDragging = false
-                    scheduleAutoHide()
+                    val transition = stateMachine.onExposureDragEnded()
+                    if (transition.shouldScheduleAutoHide) {
+                        scheduleAutoHide()
+                    } else if (transition.shouldSettleLockedAlpha) {
+                        scheduleSettleLockedAlpha(LOCKED_DRAG_SETTLE_DELAY_MS)
+                    }
                 }
                 return false
             }
@@ -225,8 +534,10 @@ class FocusExposureOverlayView @JvmOverloads constructor(
                 val dy = event.y - dragStartY
                 if (!evDragging) {
                     if (abs(dy) > touchSlop && abs(dy) >= abs(dx) * 0.9f) {
+                        cancelPendingLongPress()
                         evDragging = true
                         removeCallbacks(autoHideRunnable)
+                        removeCallbacks(settleLockedAlphaRunnable)
                         fadeAnimator?.cancel()
                         overlayAlpha = 1f
                     } else {
@@ -238,9 +549,9 @@ class FocusExposureOverlayView @JvmOverloads constructor(
                 val targetIndex = (dragStartExposure + deltaNormalized * span)
                     .roundToInt()
                     .coerceIn(range.lower, range.upper)
-                if (targetIndex != currentExposure) {
-                    currentExposure = targetIndex
-                    onExposureChanged?.invoke(currentExposure)
+                val transition = stateMachine.onExposureDragChanged(targetIndex)
+                if (transition.exposureChanged) {
+                    onExposureChanged?.invoke(transition.currentExposure)
                 }
                 invalidate()
                 return true
@@ -251,7 +562,12 @@ class FocusExposureOverlayView @JvmOverloads constructor(
                 evCandidate = false
                 evDragging = false
                 if (wasDragging) {
-                    scheduleAutoHide()
+                    val transition = stateMachine.onExposureDragEnded()
+                    if (transition.shouldScheduleAutoHide) {
+                        scheduleAutoHide()
+                    } else if (transition.shouldSettleLockedAlpha) {
+                        scheduleSettleLockedAlpha(LOCKED_DRAG_SETTLE_DELAY_MS)
+                    }
                     invalidate()
                     return true
                 }
@@ -263,18 +579,31 @@ class FocusExposureOverlayView @JvmOverloads constructor(
 
     override fun onTouchEvent(event: MotionEvent): Boolean = false
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (stateMachine.overlayVisible && w > 0 && h > 0) {
+            val margin = boxHalfPx + 10f * dp
+            focusX = focusX.coerceIn(margin, (w - margin).coerceAtLeast(margin))
+            focusY = focusY.coerceIn(margin, (h - margin).coerceAtLeast(margin))
+        }
+    }
+
     override fun onDetachedFromWindow() {
+        cancelPendingLongPress()
         removeCallbacks(autoHideRunnable)
+        removeCallbacks(settleLockedAlphaRunnable)
         cancelAnimators()
         super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (!overlayVisible || overlayAlpha <= 0.01f) return
+        if (!stateMachine.overlayVisible || overlayAlpha <= 0.01f) return
 
         val masterAlpha = (overlayAlpha * 255f).roundToInt().coerceIn(0, 255)
+        val locked = stateMachine.exposureLocked
+        val activeColor = if (locked) lockedHighlightAmber else amber
 
-        // 1. Focus square with spring scale
+        // 1. Focus square with spring/lock-pulse scale
         canvas.save()
         canvas.scale(boxScale, boxScale, focusX, focusY)
         rectF.set(
@@ -284,11 +613,35 @@ class FocusExposureOverlayView @JvmOverloads constructor(
             focusY + boxHalfPx
         )
 
-        shadowStrokePaint.alpha = (masterAlpha * 0.35f).roundToInt()
-        canvas.drawRoundRect(rectF, boxRadiusPx, boxRadiusPx, shadowStrokePaint)
+        if (locked) {
+            lockedGlowPaint.alpha = (masterAlpha * 0.28f).roundToInt()
+            canvas.drawRoundRect(rectF, boxRadiusPx, boxRadiusPx, lockedGlowPaint)
+        } else {
+            shadowStrokePaint.alpha = (masterAlpha * 0.35f).roundToInt()
+            canvas.drawRoundRect(rectF, boxRadiusPx, boxRadiusPx, shadowStrokePaint)
+        }
 
+        boxPaint.color = activeColor
+        boxPaint.strokeWidth = if (locked) 2.3f * dp else 1.6f * dp
         boxPaint.alpha = masterAlpha
         canvas.drawRoundRect(rectF, boxRadiusPx, boxRadiusPx, boxPaint)
+
+        if (locked) {
+            val inset = 3.8f * dp
+            innerRectF.set(
+                rectF.left + inset,
+                rectF.top + inset,
+                rectF.right - inset,
+                rectF.bottom - inset
+            )
+            lockedInnerBoxPaint.alpha = (masterAlpha * 0.72f).roundToInt()
+            canvas.drawRoundRect(
+                innerRectF,
+                (boxRadiusPx - 2f * dp).coerceAtLeast(1f * dp),
+                (boxRadiusPx - 2f * dp).coerceAtLeast(1f * dp),
+                lockedInnerBoxPaint
+            )
+        }
 
         canvas.drawLine(focusX, rectF.top, focusX, rectF.top + tickLenPx, boxPaint)
         canvas.drawLine(focusX, rectF.bottom, focusX, rectF.bottom - tickLenPx, boxPaint)
@@ -298,6 +651,7 @@ class FocusExposureOverlayView @JvmOverloads constructor(
 
         // 2. Vertical EV slider on right side (auto-flips to left if near right edge)
         val range = exposureRange ?: return
+        val currentExposure = stateMachine.currentExposure
         val railX = computeRailX()
         val railTop = computeRailTop()
         val railBottom = railTop + railHeightPx
@@ -319,7 +673,7 @@ class FocusExposureOverlayView @JvmOverloads constructor(
         }
 
         if (abs(thumbY - zeroY) > gapHalf) {
-            railPaint.color = amber
+            railPaint.color = activeColor
             railPaint.alpha = (masterAlpha * 0.85f).roundToInt()
             if (thumbY < zeroY) {
                 canvas.drawLine(railX, thumbY + gapHalf, railX, zeroY, railPaint)
@@ -334,21 +688,19 @@ class FocusExposureOverlayView @JvmOverloads constructor(
             canvas.drawLine(railX - 3f * dp, zeroY, railX + 3f * dp, zeroY, railPaint)
         }
 
-        drawSunThumb(canvas, railX, thumbY, masterAlpha)
+        drawSunThumb(canvas, railX, thumbY, masterAlpha, activeColor)
 
         if (evDragging || currentExposure != 0) {
-            drawEvBadge(canvas, masterAlpha)
+            drawEvBadge(canvas, masterAlpha, activeColor)
         }
     }
 
-    private fun drawSunThumb(canvas: Canvas, cx: Float, cy: Float, masterAlpha: Int) {
-        sunBackPaint.alpha = (masterAlpha * 0.45f).roundToInt()
-        canvas.drawCircle(cx, cy, sunRayOuterPx + 2.5f * dp, sunBackPaint)
-
+    private fun drawSunThumb(canvas: Canvas, cx: Float, cy: Float, masterAlpha: Int, sunColor: Int) {
+        sunFillPaint.color = sunColor
         sunFillPaint.alpha = masterAlpha
         canvas.drawCircle(cx, cy, sunRadiusPx, sunFillPaint)
 
-        railPaint.color = amber
+        railPaint.color = sunColor
         railPaint.alpha = masterAlpha
         val savedWidth = railPaint.strokeWidth
         railPaint.strokeWidth = 1.4f * dp
@@ -367,13 +719,14 @@ class FocusExposureOverlayView @JvmOverloads constructor(
         railPaint.strokeWidth = savedWidth
     }
 
-    private fun drawEvBadge(canvas: Canvas, masterAlpha: Int) {
-        val evValue = currentExposure * exposureStep
+    private fun drawEvBadge(canvas: Canvas, masterAlpha: Int, accentColor: Int) {
+        val evValue = stateMachine.currentExposure * exposureStep
         val formatted = when {
             abs(evValue) < 0.05f -> "0.0 EV"
             evValue > 0f -> String.format(Locale.US, "+%.1f EV", evValue)
             else -> String.format(Locale.US, "%.1f EV", evValue)
         }
+        badgeTextPaint.color = accentColor
         val textWidth = badgeTextPaint.measureText(formatted)
         val badgeW = textWidth + 16f * dp
         val badgeH = 22f * dp
@@ -389,6 +742,7 @@ class FocusExposureOverlayView @JvmOverloads constructor(
             centerY + badgeH / 2f
         )
         badgeFillPaint.alpha = (masterAlpha * 0.85f).roundToInt()
+        badgeStrokePaint.color = accentColor
         badgeStrokePaint.alpha = (masterAlpha * 0.55f).roundToInt()
         badgeTextPaint.alpha = masterAlpha
 
@@ -396,6 +750,52 @@ class FocusExposureOverlayView @JvmOverloads constructor(
         canvas.drawRoundRect(badgeRectF, badgeH / 2f, badgeH / 2f, badgeStrokePaint)
         val baseline = centerY - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
         canvas.drawText(formatted, centerX, baseline, badgeTextPaint)
+    }
+
+    private fun onLongPressTriggered() {
+        longPressPending = false
+        if (!stateMachine.overlayVisible) return
+
+        longPressConsumed = true
+        evCandidate = false
+        evDragging = false
+
+        val transition = stateMachine.onLongPressFocusBox()
+        removeCallbacks(autoHideRunnable)
+        removeCallbacks(settleLockedAlphaRunnable)
+        cancelAnimators()
+
+        performLockHapticFeedback()
+
+        if (transition.lockChanged) {
+            onExposureLockChanged?.invoke(true)
+        }
+
+        overlayAlpha = 1f
+        scaleAnimator = ValueAnimator.ofFloat(1.0f, 1.15f, 1.0f).apply {
+            duration = LOCK_PULSE_DURATION_MS
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                boxScale = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+        invalidate()
+        if (transition.shouldSettleLockedAlpha) {
+            scheduleSettleLockedAlpha(LOCK_SETTLE_DELAY_MS)
+        }
+    }
+
+    private fun performLockHapticFeedback() {
+        val feedbackConstant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.CONFIRM
+        } else {
+            HapticFeedbackConstants.LONG_PRESS
+        }
+        if (!performHapticFeedback(feedbackConstant)) {
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
     }
 
     private fun computeRailX(): Float {
@@ -414,6 +814,11 @@ class FocusExposureOverlayView @JvmOverloads constructor(
         return (focusY - railHeightPx / 2f).coerceIn(minTop, maxTop)
     }
 
+    private fun isPointInFocusBoxHitZone(x: Float, y: Float): Boolean {
+        val halfHit = boxHalfPx + boxHitPadPx
+        return abs(x - focusX) <= halfHit && abs(y - focusY) <= halfHit
+    }
+
     private fun isPointInEvHitZone(x: Float, y: Float): Boolean {
         val railX = computeRailX()
         val railTop = computeRailTop()
@@ -424,12 +829,49 @@ class FocusExposureOverlayView @JvmOverloads constructor(
     }
 
     private fun scheduleAutoHide() {
+        if (stateMachine.exposureLocked) return
         removeCallbacks(autoHideRunnable)
         postDelayed(autoHideRunnable, AUTO_HIDE_DELAY_MS)
     }
 
-    private fun fadeOutOverlay() {
+    private fun scheduleSettleLockedAlpha(delayMs: Long) {
+        if (!stateMachine.exposureLocked) return
+        removeCallbacks(settleLockedAlphaRunnable)
+        if (delayMs <= 0L) {
+            animateToLockedAlpha()
+        } else {
+            postDelayed(settleLockedAlphaRunnable, delayMs)
+        }
+    }
+
+    private fun animateToLockedAlpha() {
+        if (!stateMachine.overlayVisible || !stateMachine.exposureLocked || evDragging) return
         fadeAnimator?.cancel()
+        animatingToLockedAlpha = true
+        fadeAnimator = ValueAnimator.ofFloat(overlayAlpha, LOCKED_ALPHA).apply {
+            duration = LOCK_FADE_DURATION_MS
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                overlayAlpha = it.animatedValue as Float
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    animatingToLockedAlpha = false
+                }
+
+                override fun onAnimationCancel(animation: Animator) {
+                    animatingToLockedAlpha = false
+                }
+            })
+            start()
+        }
+    }
+
+    private fun fadeOutOverlay() {
+        if (stateMachine.exposureLocked) return
+        fadeAnimator?.cancel()
+        animatingToLockedAlpha = false
         fadeAnimator = ValueAnimator.ofFloat(overlayAlpha, 0f).apply {
             duration = 260L
             interpolator = DecelerateInterpolator()
@@ -439,8 +881,8 @@ class FocusExposureOverlayView @JvmOverloads constructor(
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
-                    if (overlayAlpha <= 0.01f) {
-                        overlayVisible = false
+                    if (!stateMachine.exposureLocked && overlayAlpha <= 0.01f) {
+                        stateMachine.onAutoHide()
                         invalidate()
                     }
                 }
@@ -454,9 +896,15 @@ class FocusExposureOverlayView @JvmOverloads constructor(
         scaleAnimator = null
         fadeAnimator?.cancel()
         fadeAnimator = null
+        animatingToLockedAlpha = false
     }
 
     private companion object {
         const val AUTO_HIDE_DELAY_MS = 3000L
+        const val LOCKED_ALPHA = 0.52f
+        const val LOCK_PULSE_DURATION_MS = 280L
+        const val LOCK_SETTLE_DELAY_MS = 320L
+        const val LOCKED_DRAG_SETTLE_DELAY_MS = 240L
+        const val LOCK_FADE_DURATION_MS = 300L
     }
 }
