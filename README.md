@@ -5,7 +5,7 @@
 <p align="center">
   <strong>简体中文</strong> ·
   <a href="./README.en.md">English</a> ·
-  <a href="https://achidilyar.github.io/LensCast/">产品官网</a> ·
+  <a href="https://achidilyar.github.io/LensCast-Pro/">产品官网</a> ·
   <a href="https://github.com/AchiDilyar/LensCast/releases/download/v1.0.1/LensCast-Pro-v1.0.1.apk">下载 v1.0.1 APK</a> ·
   <a href="./CHANGELOG.md">更新日志</a>
 </p>
