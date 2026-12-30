@@ -33,10 +33,11 @@ object WebRuntimeControlSelections {
         var nextTorchEnabled = selectedTorchEnabled
         var changed = false
 
-        command.quality?.let { quality ->
-            val clamped = quality.coerceIn(StreamControlOptions.qualityOptions.first(), StreamControlOptions.qualityOptions.last())
-            if (clamped != selectedStreamQuality) {
-                nextStreamQuality = StreamControlOptions.nearestQuality(clamped)
+        val requestedQualityTier = StreamQualityTier.fromKey(command.qualityTier)
+            ?: command.quality?.let(StreamQualityTier::fromPercent)
+        requestedQualityTier?.let { tier ->
+            if (tier.percent != selectedStreamQuality) {
+                nextStreamQuality = tier.percent
                 changed = true
             }
         }

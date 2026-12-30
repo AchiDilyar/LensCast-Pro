@@ -1,0 +1,899 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>全镜直播Pro · LensCast Pro — 免费开源手机无线摄像头</title>
+  <meta name="description" content="全镜直播Pro (LensCast Pro) v1.0.0 — 免费开源、零强制水印、仅约 5 MB 的 Android 无线摄像头，最高 4K / 120fps，局域网低延迟直连 OBS Studio 与电脑浏览器。">
+  <meta property="og:title" content="全镜直播Pro · LensCast Pro v1.0.0">
+  <meta property="og:description" content="Free, open-source wireless Android phone camera with zero forced watermark — up to 4K / 120fps for OBS & browser.">
+  <meta property="og:image" content="https://achidilyar.github.io/LensCast/assets/showcase-mobile.png">
+  <meta property="og:type" content="website">
+  <link rel="icon" type="image/png" href="./assets/app-icon.png">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #070709;
+      --bg-soft: #0C0C10;
+      --surface: #111115;
+      --surface-hover: #17171D;
+      --border: #1E1E22;
+      --border-strong: #2E2E36;
+      --amber: #FF8A1F;
+      --amber-soft: rgba(255, 138, 31, 0.12);
+      --amber-border: rgba(255, 138, 31, 0.42);
+      --text: #F5F5F7;
+      --silver: #9898A0;
+      --muted: #63636B;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --max-w: 1120px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+      font-variant-numeric: tabular-nums;
+    }
+
+    body {
+      min-height: 100vh;
+      background:
+        radial-gradient(ellipse 72% 40% at 50% -4%, rgba(255, 138, 31, 0.085), transparent 62%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      overflow-x: hidden;
+    }
+
+    a { color: inherit; text-decoration: none; }
+    img { display: block; max-width: 100%; height: auto; }
+    button { font-family: inherit; cursor: pointer; }
+
+    .container {
+      width: 100%;
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Sticky Minimal Navbar */
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(7, 7, 9, 0.82);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      height: 62px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .brand-icon {
+      width: 30px;
+      height: 30px;
+      border-radius: 7px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      flex-shrink: 0;
+    }
+    .brand-name {
+      font-size: 14.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+    .brand-sub {
+      color: var(--silver);
+      font-weight: 400;
+      margin-left: 4px;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      font-size: 13.5px;
+      color: var(--silver);
+    }
+    .nav-links a:hover { color: var(--text); }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .lang-btn {
+      height: 32px;
+      padding: 0 11px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--silver);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      transition: border-color 0.15s, color 0.15s;
+    }
+    .lang-btn:hover { border-color: #464652; color: var(--text); }
+
+    .nav-cta {
+      height: 32px;
+      padding: 0 13px;
+      border-radius: 7px;
+      background: var(--amber);
+      color: #09090B;
+      font-size: 12.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      transition: filter 0.15s;
+    }
+    .nav-cta:hover { filter: brightness(1.08); }
+
+    /* Hero */
+    .hero {
+      padding: 72px 0 60px;
+      text-align: center;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      max-width: 100%;
+      padding: 5px 13px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: rgba(17, 17, 21, 0.85);
+      font-size: 12px;
+      color: var(--silver);
+      letter-spacing: 0.02em;
+    }
+    .eyebrow-dot {
+      width: 6.5px;
+      height: 6.5px;
+      border-radius: 50%;
+      background: var(--amber);
+      box-shadow: 0 0 10px rgba(255, 138, 31, 0.8);
+      flex-shrink: 0;
+    }
+
+    .hero h1 {
+      margin: 22px auto 0;
+      max-width: 820px;
+      font-size: clamp(28px, 5.2vw, 54px);
+      font-weight: 700;
+      line-height: 1.15;
+      letter-spacing: -0.03em;
+      color: var(--text);
+    }
+    .hero h1 .accent { color: var(--amber); }
+
+    .hero-sub {
+      margin: 18px auto 0;
+      max-width: 600px;
+      font-size: clamp(15px, 1.8vw, 17.5px);
+      color: var(--silver);
+      line-height: 1.65;
+    }
+
+    .hero-cta-row {
+      margin-top: 30px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .btn-primary {
+      height: 46px;
+      padding: 0 24px;
+      border-radius: 10px;
+      background: var(--amber);
+      color: #09090B;
+      font-size: 14.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      transition: transform 0.15s, filter 0.15s;
+    }
+    .btn-primary:hover { filter: brightness(1.07); transform: translateY(-1px); }
+
+    .btn-secondary {
+      height: 46px;
+      padding: 0 22px;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 14.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .btn-secondary:hover { border-color: #464652; background: var(--surface-hover); }
+
+    .specs-strip {
+      margin: 36px auto 0;
+      max-width: 820px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 8px 0;
+      padding: 12px 16px;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--silver);
+    }
+    .spec-item {
+      padding: 2px 14px;
+      border-right: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    .spec-item:last-child { border-right: 0; }
+    .spec-item strong { color: var(--text); font-weight: 600; }
+
+    .showcase-frame {
+      margin-top: 42px;
+      border-radius: 20px;
+      overflow: hidden;
+      box-shadow: 0 28px 72px rgba(0, 0, 0, 0.65);
+    }
+    .showcase-frame img { width: 100%; }
+
+    /* Sections */
+    .section {
+      padding: 78px 0;
+      border-top: 1px solid var(--border);
+    }
+    .sec-header {
+      max-width: 640px;
+      margin-bottom: 36px;
+    }
+    .sec-kicker {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--amber);
+      margin-bottom: 10px;
+    }
+    .sec-title {
+      font-size: clamp(24px, 3.2vw, 34px);
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      line-height: 1.22;
+      color: var(--text);
+    }
+    .sec-desc {
+      margin-top: 10px;
+      font-size: 15px;
+      color: var(--silver);
+      line-height: 1.65;
+    }
+
+    /* 6-Card Hairline Feature Grid */
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      border-top: 1px solid var(--border);
+      border-left: 1px solid var(--border);
+    }
+    .feature-card {
+      padding: 28px 26px;
+      background: var(--bg-soft);
+      border-right: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      transition: background 0.18s;
+    }
+    .feature-card:hover { background: var(--surface); }
+    .feature-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: #141419;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--amber);
+    }
+    .feature-card h3 {
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--text);
+      letter-spacing: -0.01em;
+    }
+    .feature-card p {
+      font-size: 13.5px;
+      color: var(--silver);
+      line-height: 1.65;
+    }
+
+    /* Web Console & Copyable Endpoints */
+    .endpoints-grid {
+      margin-top: 30px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .endpoint-card {
+      padding: 16px 18px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--bg-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      transition: border-color 0.15s;
+    }
+    .endpoint-card:hover { border-color: var(--border-strong); }
+    .ep-meta { min-width: 0; flex: 1; }
+    .ep-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .ep-title { font-size: 13.5px; font-weight: 600; color: var(--text); }
+    .ep-badge {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--amber-soft);
+      border: 1px solid var(--amber-border);
+      color: var(--amber);
+    }
+    .ep-url {
+      margin-top: 5px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      color: var(--silver);
+      word-break: break-all;
+    }
+    .copy-btn {
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      transition: border-color 0.15s, color 0.15s, background 0.15s;
+    }
+    .copy-btn:hover { border-color: #464652; background: var(--surface-hover); }
+    .copy-btn.copied {
+      border-color: var(--amber);
+      background: var(--amber-soft);
+      color: var(--amber);
+    }
+
+    .obs-note {
+      margin-top: 16px;
+      padding: 14px 18px;
+      border: 1px solid var(--border);
+      border-left: 2px solid var(--amber);
+      border-radius: 0 10px 10px 0;
+      background: var(--bg-soft);
+      font-size: 13px;
+      color: var(--silver);
+    }
+    .obs-note code {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--text);
+      background: #17171D;
+      padding: 2px 6px;
+      border-radius: 4px;
+      overflow-wrap: anywhere;
+    }
+
+    /* 3-Step Quick Start */
+    .steps-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .step-card {
+      padding: 26px 24px;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: var(--bg-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .step-num {
+      font-family: var(--mono);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--amber);
+      letter-spacing: 0.06em;
+    }
+    .step-card h3 { font-size: 16px; font-weight: 600; color: var(--text); }
+    .step-card p { font-size: 13.5px; color: var(--silver); line-height: 1.65; }
+
+    /* Footer */
+    .footer {
+      border-top: 1px solid var(--border);
+      padding: 38px 0 48px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .footer-inner {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+    .footer-brand { display: flex; flex-direction: column; gap: 8px; }
+    .footer-brand-row { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 600; }
+    .footer-mono { font-family: var(--mono); font-size: 12px; color: var(--silver); }
+    .footer-links { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; color: var(--silver); }
+    .footer-links a:hover { color: var(--amber); }
+
+    @media (max-width: 900px) {
+      .nav-links { display: none; }
+      .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .steps-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 640px) {
+      .container { padding: 0 18px; }
+      .brand-sub { display: none; }
+      .eyebrow { font-size: 11px; padding: 5px 11px; }
+      .hero { padding: 44px 0 40px; }
+      .section { padding: 54px 0; }
+      .feature-grid { grid-template-columns: 1fr; }
+      .endpoints-grid { grid-template-columns: 1fr; }
+      .specs-strip { padding: 10px 6px; }
+      .spec-item { padding: 2px 9px; font-size: 11.5px; }
+      .btn-primary, .btn-secondary { width: 100%; justify-content: center; }
+      .endpoint-card { flex-direction: column; align-items: flex-start; }
+      .copy-btn { width: 100%; justify-content: center; }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">
+        <img class="brand-icon" src="./assets/app-icon.png" alt="全镜直播Pro App Icon">
+        <span class="brand-name">全镜直播Pro<span class="brand-sub">· LensCast Pro</span></span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features" data-i18n="navFeatures">亮点</a>
+        <a href="#showcase" data-i18n="navShowcase">预览</a>
+        <a href="#obs" data-i18n="navObs">OBS 接入</a>
+        <a href="https://github.com/AchiDilyar/LensCast" target="_blank" rel="noreferrer">GitHub</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button id="langToggle" class="lang-btn" type="button" aria-label="Switch language">EN</button>
+        <a class="nav-cta" href="https://github.com/AchiDilyar/LensCast/releases/download/v1.0.0/LensCast-Pro-v1.0.0.apk">
+          <span data-i18n="navDownload">下载 v1.0.0</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="eyebrow">
+          <span class="eyebrow-dot"></span>
+          <span data-i18n="heroBadge">免费开源 · 无广告无水印 · 安装包仅约 5 MB</span>
+        </div>
+
+        <h1 data-i18n-html="heroTitle">把 Android 手机变成<br><span class="accent">免费高清无线摄像头</span></h1>
+
+        <p class="hero-sub" data-i18n="heroSub">
+          局域网低延迟直连 OBS Studio 与电脑浏览器，最高支持 4K / 120fps，零强制水印，像原生相机一样顺手。
+        </p>
+
+        <div class="hero-cta-row">
+          <a class="btn-primary" href="https://github.com/AchiDilyar/LensCast/releases/download/v1.0.0/LensCast-Pro-v1.0.0.apk">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3V15M12 15L7 10M12 15L17 10"/>
+              <path d="M4 17V19C4 20.1046 4.89543 21 6 21H18C19.1046 21 20 20.1046 20 19V17"/>
+            </svg>
+            <span data-i18n="ctaDownload">下载 v1.0.0 APK（~5 MB）</span>
+          </a>
+          <a class="btn-secondary" href="https://github.com/AchiDilyar/LensCast" target="_blank" rel="noreferrer">
+            <span data-i18n="ctaGithub">GitHub 开源仓库</span>
+          </a>
+        </div>
+
+        <div class="specs-strip" aria-label="Key Specs">
+          <span class="spec-item"><strong>v1.0.0</strong></span>
+          <span class="spec-item" data-i18n="spFree">免费开源</span>
+          <span class="spec-item" data-i18n="spClean">零强制水印</span>
+          <span class="spec-item">4K / 120fps</span>
+          <span class="spec-item">Android 7.1+</span>
+          <span class="spec-item">OBS + Web</span>
+        </div>
+
+        <div class="showcase-frame" id="showcase">
+          <img src="./assets/showcase-mobile.png" alt="全镜直播Pro 手机端竖屏取景、横屏变焦轮盘与极简设置页预览">
+        </div>
+      </div>
+    </section>
+
+    <!-- 6 Core Highlights -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="sec-header">
+          <div class="sec-kicker" data-i18n="featKicker">WHY LENSCAST PRO</div>
+          <h2 class="sec-title" data-i18n="featTitle">干净、顺手、装上就能用</h2>
+          <p class="sec-desc" data-i18n="featDesc">不需要注册账号，不需要折腾复杂插件，打开手机连上同一个 Wi-Fi 就能开播。</p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="5" width="18" height="14" rx="2"/>
+                <path d="M9.5 9.5L15 12L9.5 14.5V9.5Z"/>
+              </svg>
+            </div>
+            <h3 data-i18n="f1Title">OBS 直连 · 零强制水印</h3>
+            <p data-i18n="f1Desc">提供纯净画面源与 RTSP 推流，无任何强制水印，直接接入 OBS 直播、录屏或视频会议。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2L14.8 8.2L21.5 9L16.5 13.6L17.9 20.3L12 16.9L6.1 20.3L7.5 13.6L2.5 9L9.2 8.2L12 2Z"/>
+              </svg>
+            </div>
+            <h3 data-i18n="f2Title">免费开源 · 轻量纯净</h3>
+            <p data-i18n="f2Desc">100% 免费开源，无广告无订阅，安装包仅约 5 MB；独立包名，可与原版安心共存。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M13 2L4 14H12L11 22L20 10H12L13 2Z"/>
+              </svg>
+            </div>
+            <h3 data-i18n="f3Title">局域网低延迟</h3>
+            <p data-i18n="f3Desc">手机与电脑在同一 Wi-Fi 下直连推流，不经云端中转，响应快、延迟低、长时间开播稳定流畅。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"/>
+                <circle cx="12" cy="12" r="3.5"/>
+                <path d="M12 3V5M12 19V21M3 12H5M19 12H21"/>
+              </svg>
+            </div>
+            <h3 data-i18n="f4Title">高清高帧率</h3>
+            <p data-i18n="f4Desc">最高支持 4K 分辨率与 120fps 高帧率（视手机硬件能力而定），支持低 / 中 / 高画质自由切换。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="4" width="16" height="16" rx="3"/>
+                <path d="M12 4V7M12 17V20M4 12H7M17 12H20"/>
+                <circle cx="12" cy="12" r="2"/>
+              </svg>
+            </div>
+            <h3 data-i18n="f5Title">像原生相机一样顺手</h3>
+            <p data-i18n="f5Desc">后置多焦段变焦、前后摄切换、点击对焦与曝光调节、补光灯、麦克风、黑屏省电与可选信息水印一应俱全。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="13" rx="2"/>
+                <path d="M8 20H16M12 17V20"/>
+              </svg>
+            </div>
+            <h3 data-i18n="f6Title">网页远程控制</h3>
+            <p data-i18n="f6Desc">电脑浏览器打开局域网地址即可实时预览、远程变焦调参、抓拍原图，不用频繁起身碰手机。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Web Console & OBS Endpoints -->
+    <section class="section" id="obs">
+      <div class="container">
+        <div class="sec-header">
+          <div class="sec-kicker" data-i18n="webKicker">WEB CONSOLE &amp; OBS</div>
+          <h2 class="sec-title" data-i18n="webTitle">浏览器远程控制，一键接入 OBS</h2>
+          <p class="sec-desc" data-i18n="webDesc">手机开播后，用电脑浏览器打开设置页显示的地址就能直接预览和调参，也可一键复制到 OBS 使用。</p>
+        </div>
+
+        <div class="showcase-frame" style="margin-top:0;">
+          <img src="./assets/showcase-webui.png" alt="全镜直播Pro 网页远程控制台预览">
+        </div>
+
+        <div class="endpoints-grid">
+          <div class="endpoint-card">
+            <div class="ep-meta">
+              <div class="ep-top">
+                <span class="ep-title" data-i18n="epRtspTitle">OBS 推流地址（推荐）</span>
+                <span class="ep-badge">RTSP</span>
+              </div>
+              <div class="ep-url">rtsp://&lt;phone-ip&gt;:8554/live</div>
+            </div>
+            <button class="copy-btn" type="button" data-copy="rtsp://<phone-ip>:8554/live" data-i18n="copy">复制</button>
+          </div>
+
+          <div class="endpoint-card">
+            <div class="ep-meta">
+              <div class="ep-top">
+                <span class="ep-title" data-i18n="epCleanTitle">OBS 纯净画面</span>
+                <span class="ep-badge">Browser Source</span>
+              </div>
+              <div class="ep-url">http://&lt;phone-ip&gt;:41737/clean</div>
+            </div>
+            <button class="copy-btn" type="button" data-copy="http://<phone-ip>:41737/clean" data-i18n="copy">复制</button>
+          </div>
+
+          <div class="endpoint-card">
+            <div class="ep-meta">
+              <div class="ep-top">
+                <span class="ep-title" data-i18n="epWebTitle">网页远程控制台</span>
+                <span class="ep-badge">Web UI</span>
+              </div>
+              <div class="ep-url">http://&lt;phone-ip&gt;:41737/</div>
+            </div>
+            <button class="copy-btn" type="button" data-copy="http://<phone-ip>:41737/" data-i18n="copy">复制</button>
+          </div>
+
+          <div class="endpoint-card">
+            <div class="ep-meta">
+              <div class="ep-top">
+                <span class="ep-title" data-i18n="epShotTitle">高清抓拍</span>
+                <span class="ep-badge">JPEG</span>
+              </div>
+              <div class="ep-url">http://&lt;phone-ip&gt;:41737/snapshot.jpg</div>
+            </div>
+            <button class="copy-btn" type="button" data-copy="http://<phone-ip>:41737/snapshot.jpg" data-i18n="copy">复制</button>
+          </div>
+        </div>
+
+        <div class="obs-note" data-i18n-html="obsTip">
+          OBS 媒体源小贴士：取消勾选「本地文件」，输入 <code>rtsp://&lt;phone-ip&gt;:8554/live</code>，并在 FFmpeg 选项填入 <code>rtsp_transport=tcp</code> 即可获得更低延迟。
+        </div>
+      </div>
+    </section>
+
+    <!-- 3-Step Quick Start -->
+    <section class="section" id="quickstart">
+      <div class="container">
+        <div class="sec-header">
+          <div class="sec-kicker" data-i18n="qsKicker">QUICK START</div>
+          <h2 class="sec-title" data-i18n="qsTitle">三步开始使用</h2>
+        </div>
+
+        <div class="steps-grid">
+          <div class="step-card">
+            <div class="step-num">STEP 01</div>
+            <h3 data-i18n="s1Title">下载并安装 APK</h3>
+            <p data-i18n="s1Desc">在 Android 7.1+ 手机上安装约 5 MB 的安装包，允许相机权限（需要声音时同时允许麦克风）。</p>
+          </div>
+
+          <div class="step-card">
+            <div class="step-num">STEP 02</div>
+            <h3 data-i18n="s2Title">点击快门开播</h3>
+            <p data-i18n="s2Desc">在顶部栏选好分辨率、帧率和画质，点一下快门按钮即可在当前 Wi-Fi 下开始推流。</p>
+          </div>
+
+          <div class="step-card">
+            <div class="step-num">STEP 03</div>
+            <h3 data-i18n="s3Title">连上 OBS 或浏览器</h3>
+            <p data-i18n="s3Desc">打开右上角「设置」一键复制地址，粘贴到 OBS Studio 或电脑浏览器中即可实时使用。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <div class="footer-brand-row">
+          <img class="brand-icon" style="width:24px;height:24px;border-radius:6px;" src="./assets/app-icon.png" alt="">
+          <span>全镜直播Pro · LensCast Pro v1.0.0</span>
+        </div>
+        <div class="footer-mono">com.opencode.multilensipcam.pro · Apache-2.0</div>
+        <div data-i18n-html="footerCredit">
+          面向本地局域网使用 · 致谢上游项目 <a href="https://github.com/AlexTOOT/LensCast" target="_blank" rel="noreferrer" style="color:var(--silver);text-decoration:underline;text-underline-offset:3px;">AlexTOOT/LensCast</a>
+        </div>
+      </div>
+
+      <div class="footer-links">
+        <a href="https://github.com/AchiDilyar/LensCast" target="_blank" rel="noreferrer">GitHub</a>
+        <a href="https://github.com/AchiDilyar/LensCast/releases/tag/v1.0.0" target="_blank" rel="noreferrer">Releases</a>
+        <a href="https://github.com/AchiDilyar/LensCast/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer" data-i18n="footerChangelog">更新日志</a>
+        <a href="https://github.com/AchiDilyar/LensCast/blob/main/LICENSE" target="_blank" rel="noreferrer">Apache-2.0</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const i18n = {
+        zh: {
+          title: '全镜直播Pro · LensCast Pro — 免费开源手机无线摄像头',
+          toggle: 'EN',
+          navFeatures: '亮点',
+          navShowcase: '预览',
+          navObs: 'OBS 接入',
+          navDownload: '下载 v1.0.0',
+          heroBadge: '免费开源 · 无广告无水印 · 安装包仅约 5 MB',
+          heroTitle: '把 Android 手机变成<br><span class="accent">免费高清无线摄像头</span>',
+          heroSub: '局域网低延迟直连 OBS Studio 与电脑浏览器，最高支持 4K / 120fps，零强制水印，像原生相机一样顺手。',
+          ctaDownload: '下载 v1.0.0 APK（~5 MB）',
+          ctaGithub: 'GitHub 开源仓库',
+          spFree: '免费开源',
+          spClean: '零强制水印',
+          featKicker: 'WHY LENSCAST PRO',
+          featTitle: '干净、顺手、装上就能用',
+          featDesc: '不需要注册账号，不需要折腾复杂插件，打开手机连上同一个 Wi-Fi 就能开播。',
+          f1Title: 'OBS 直连 · 零强制水印',
+          f1Desc: '提供纯净画面源与 RTSP 推流，无任何强制水印，直接接入 OBS 直播、录屏或视频会议。',
+          f2Title: '免费开源 · 轻量纯净',
+          f2Desc: '100% 免费开源，无广告无订阅，安装包仅约 5 MB；独立包名，可与原版安心共存。',
+          f3Title: '局域网低延迟',
+          f3Desc: '手机与电脑在同一 Wi-Fi 下直连推流，不经云端中转，响应快、延迟低、长时间开播稳定流畅。',
+          f4Title: '高清高帧率',
+          f4Desc: '最高支持 4K 分辨率与 120fps 高帧率（视手机硬件能力而定），支持低 / 中 / 高画质自由切换。',
+          f5Title: '像原生相机一样顺手',
+          f5Desc: '后置多焦段变焦、前后摄切换、点击对焦与曝光调节、补光灯、麦克风、黑屏省电与可选信息水印一应俱全。',
+          f6Title: '网页远程控制',
+          f6Desc: '电脑浏览器打开局域网地址即可实时预览、远程变焦调参、抓拍原图，不用频繁起身碰手机。',
+          webKicker: 'WEB CONSOLE & OBS',
+          webTitle: '浏览器远程控制，一键接入 OBS',
+          webDesc: '手机开播后，用电脑浏览器打开设置页显示的地址就能直接预览和调参，也可一键复制到 OBS 使用。',
+          epRtspTitle: 'OBS 推流地址（推荐）',
+          epCleanTitle: 'OBS 纯净画面',
+          epWebTitle: '网页远程控制台',
+          epShotTitle: '高清抓拍',
+          copy: '复制',
+          copied: '已复制',
+          obsTip: 'OBS 媒体源小贴士：取消勾选「本地文件」，输入 <code>rtsp://&lt;phone-ip&gt;:8554/live</code>，并在 FFmpeg 选项填入 <code>rtsp_transport=tcp</code> 即可获得更低延迟。',
+          qsKicker: 'QUICK START',
+          qsTitle: '三步开始使用',
+          s1Title: '下载并安装 APK',
+          s1Desc: '在 Android 7.1+ 手机上安装约 5 MB 的安装包，允许相机权限（需要声音时同时允许麦克风）。',
+          s2Title: '点击快门开播',
+          s2Desc: '在顶部栏选好分辨率、帧率和画质，点一下快门按钮即可在当前 Wi-Fi 下开始推流。',
+          s3Title: '连上 OBS 或浏览器',
+          s3Desc: '打开右上角「设置」一键复制地址，粘贴到 OBS Studio 或电脑浏览器中即可实时使用。',
+          footerCredit: '面向本地局域网使用 · 致谢上游项目 <a href="https://github.com/AlexTOOT/LensCast" target="_blank" rel="noreferrer" style="color:var(--silver);text-decoration:underline;text-underline-offset:3px;">AlexTOOT/LensCast</a>',
+          footerChangelog: '更新日志'
+        },
+        en: {
+          title: 'LensCast Pro — Free, Open-Source Wireless Android Camera',
+          toggle: '中文',
+          navFeatures: 'Features',
+          navShowcase: 'Preview',
+          navObs: 'OBS Setup',
+          navDownload: 'Download v1.0.0',
+          heroBadge: 'Free & Open Source · No Ads · Zero Watermark · ~5 MB',
+          heroTitle: 'Turn Your Android Phone Into a <span class="accent">Clean Wireless Camera</span>',
+          heroSub: 'Low-latency local streaming straight to OBS Studio and your browser — up to 4K / 120fps, zero forced watermark, and native-camera simplicity.',
+          ctaDownload: 'Download v1.0.0 APK (~5 MB)',
+          ctaGithub: 'View on GitHub',
+          spFree: 'Free & Open Source',
+          spClean: 'No Watermark',
+          featKicker: 'WHY LENSCAST PRO',
+          featTitle: 'Clean, Effortless, Ready Out of the Box',
+          featDesc: 'No accounts, no subscriptions, no plugins to install — just connect to the same Wi-Fi and go live.',
+          f1Title: 'OBS Ready · Zero Watermark',
+          f1Desc: 'Clean video feed and RTSP output with zero forced branding — plug right into OBS for streaming or recording.',
+          f2Title: 'Free, Open-Source & Tiny',
+          f2Desc: '100% free and open-source with no ads or paywalls. Only ~5 MB and installs alongside the original app.',
+          f3Title: 'Low-Latency Local Wi-Fi',
+          f3Desc: 'Direct local network streaming with no cloud relay for fast response and smooth, reliable video.',
+          f4Title: 'Up to 4K / 120fps',
+          f4Desc: 'Supports up to 4K resolution and 120fps (device dependent) with Low, Medium, and High quality presets.',
+          f5Title: 'Feels Like a Native Camera',
+          f5Desc: 'Multi-lens rear zoom, front/rear flip, tap-to-focus & exposure, flashlight, mic, screen blackout, and optional info watermarks.',
+          f6Title: 'Browser Remote Control',
+          f6Desc: 'Open the local address on your computer to preview live, adjust zoom & settings remotely, and snap photos.',
+          webKicker: 'WEB CONSOLE & OBS',
+          webTitle: 'Remote Control in Your Browser, Built for OBS',
+          webDesc: 'Once live, open the local URL on your PC to monitor and control everything remotely, or paste it straight into OBS.',
+          epRtspTitle: 'OBS Stream (Recommended)',
+          epCleanTitle: 'OBS Clean Feed',
+          epWebTitle: 'Web Remote Console',
+          epShotTitle: 'HD Snapshot',
+          copy: 'Copy',
+          copied: 'Copied',
+          obsTip: 'OBS Media Source tip: uncheck Local File, enter <code>rtsp://&lt;phone-ip&gt;:8554/live</code>, and add <code>rtsp_transport=tcp</code> in FFmpeg Options for lower latency.',
+          qsKicker: 'QUICK START',
+          qsTitle: 'Up and Running in 3 Steps',
+          s1Title: 'Install the APK',
+          s1Desc: 'Install the ~5 MB APK on Android 7.1+ and allow Camera access (plus Microphone if you want audio).',
+          s2Title: 'Tap Shutter to Go Live',
+          s2Desc: 'Choose resolution, FPS, and quality in the top bar, then tap the shutter button to start streaming over Wi-Fi.',
+          s3Title: 'Connect OBS or Browser',
+          s3Desc: 'Copy your local URL from Settings and paste it into OBS Studio or any desktop browser on the same network.',
+          footerCredit: 'For trusted local Wi-Fi networks · Built upon <a href="https://github.com/AlexTOOT/LensCast" target="_blank" rel="noreferrer" style="color:var(--silver);text-decoration:underline;text-underline-offset:3px;">AlexTOOT/LensCast</a>',
+          footerChangelog: 'Changelog'
+        }
+      };
+
+      let lang = (navigator.language || 'zh').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+
+      function applyLang(next) {
+        lang = next;
+        const t = i18n[lang];
+        document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+        document.title = t.title;
+        document.getElementById('langToggle').textContent = t.toggle;
+        document.querySelectorAll('[data-i18n]').forEach(function (el) {
+          const key = el.getAttribute('data-i18n');
+          if (t[key]) el.textContent = t[key];
+        });
+        document.querySelectorAll('[data-i18n-html]').forEach(function (el) {
+          const key = el.getAttribute('data-i18n-html');
+          if (t[key]) el.innerHTML = t[key];
+        });
+      }
+
+      document.getElementById('langToggle').addEventListener('click', function () {
+        applyLang(lang === 'zh' ? 'en' : 'zh');
+      });
+
+      document.querySelectorAll('.copy-btn').forEach(function (btn) {
+        let timer = null;
+        btn.addEventListener('click', function () {
+          const text = btn.getAttribute('data-copy');
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).catch(function () {});
+          }
+          btn.classList.add('copied');
+          btn.textContent = i18n[lang].copied;
+          clearTimeout(timer);
+          timer = setTimeout(function () {
+            btn.classList.remove('copied');
+            btn.textContent = i18n[lang].copy;
+          }, 1600);
+        });
+      });
+
+      applyLang(lang);
+    })();
+  </script>
+</body>
+</html>

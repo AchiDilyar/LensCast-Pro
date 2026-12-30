@@ -7,9 +7,10 @@ data class CameraStreamConfig(
     val option: CameraLensOption,
     val outputSize: Size,
     val mjpegSize: Size,
-    val jpegQuality: Int = 60,
-    val streamQuality: Int = 60,
-    val targetFps: Int = 20,
+    val previewSize: Size = outputSize,
+    val jpegQuality: Int = StreamQualityTier.MEDIUM.jpegQuality,
+    val streamQuality: Int = StreamQualityTier.MEDIUM.percent,
+    val targetFps: Int = 30,
     val targetFpsRange: Range<Int>? = null,
     val zoomRatio: Float? = null,
     val focusMode: FocusMode = FocusMode.AUTO,
@@ -32,61 +33,69 @@ object CameraStreamConfigs {
         useFullMjpegSize: Boolean,
         streamQuality: Int,
         selectedTargetFps: Int?,
-        unlimitedFpsSelected: Boolean,
         runtimeControls: NativeRuntimeControlValues,
         focusMode: FocusMode,
         h264Enabled: Boolean,
         mjpegPipeline: MjpegPipeline
     ): CameraStreamConfig {
         val outputSize = selectedOutputSize ?: repository.chooseRecommendedSize(capabilities)
-        val requestedTargetFps = selectedTargetFps ?: repository.chooseRecommendedFps(capabilities)
+        val supportedTiers = repository.supportedFixedFpsTiers(capabilities, outputSize)
+        val requestedTargetFps = selectedTargetFps?.let { requested ->
+            supportedTiers.minByOrNull { kotlin.math.abs(it - requested) }
+        } ?: repository.chooseRecommendedFps(capabilities)
+
         // Prefer a regular session so the Web preview remains available alongside RTSP.
-        val regular60 = requestedTargetFps == 60 && outputSize in capabilities.regular60Sizes
-        val highSpeedRange = if (!regular60 && !unlimitedFpsSelected && h264Enabled && requestedTargetFps == 60) {
+        val regularHighFps = when (requestedTargetFps) {
+            60 -> outputSize in capabilities.regular60Sizes
+            120 -> outputSize in capabilities.regular120Sizes
+            else -> false
+        }
+        val highSpeedRange = if (!regularHighFps && h264Enabled && (requestedTargetFps == 60 || requestedTargetFps == 120)) {
             repository.chooseHighSpeedVideoFpsRange(capabilities, outputSize, requestedTargetFps)
         } else {
             null
         }
-        val normalTargetRange = if (unlimitedFpsSelected) {
-            repository.chooseUnlimitedFpsRange(capabilities)
-        } else {
-            repository.chooseTargetFpsRange(
-                capabilities,
-                requestedTargetFps
-            )
-        }
+        val normalTargetRange = repository.chooseTargetFpsRange(capabilities, requestedTargetFps)
         val regularFallbackRange = if (highSpeedRange != null) {
-            repository.chooseTargetFpsRange(capabilities, minOf(requestedTargetFps, 30)) ?: normalTargetRange
+            val fallbackFps = when {
+                requestedTargetFps == 120 && outputSize in capabilities.regular60Sizes -> 60
+                else -> minOf(requestedTargetFps, 30)
+            }
+            repository.chooseTargetFpsRange(capabilities, fallbackFps) ?: normalTargetRange
         } else {
             null
         }
         val targetRange = highSpeedRange ?: normalTargetRange
-        val selectedFpsHasNoActiveRange = selectedTargetFps != null &&
-            highSpeedRange == null &&
-            normalTargetRange?.upper != selectedTargetFps
-        val targetFps = if (unlimitedFpsSelected) {
-            normalTargetRange?.upper ?: repository.chooseHighestFps(capabilities)
-        } else if (selectedFpsHasNoActiveRange) {
+        val selectedFpsHasNoActiveRange = highSpeedRange == null &&
+            normalTargetRange?.upper != requestedTargetFps
+        val targetFps = if (selectedFpsHasNoActiveRange) {
             normalTargetRange?.upper ?: repository.chooseRecommendedFps(capabilities)
         } else {
             requestedTargetFps
         }
         val highSpeedFallbackReason = when {
-            regular60 || highSpeedRange != null -> null
-            selectedTargetFps == null || selectedTargetFps < 60 -> null
-            unlimitedFpsSelected -> "unlimited-fps-uses-regular-session"
+            regularHighFps || highSpeedRange != null -> null
+            requestedTargetFps < 60 -> null
             !h264Enabled -> "high-speed-video-is-h264-only"
-            requestedTargetFps != 60 -> "high-speed-fps-range-unavailable"
+            requestedTargetFps != 60 && requestedTargetFps != 120 -> "high-speed-fps-range-unavailable"
             !capabilities.hasConstrainedHighSpeedVideo -> "camera-lacks-constrained-high-speed-video"
-            !repository.supportsHighSpeedVideoFps(capabilities, outputSize, selectedTargetFps) -> "selected-size-not-high-speed"
+            !repository.supportsHighSpeedVideoFps(capabilities, outputSize, requestedTargetFps) -> "selected-size-not-high-speed"
             else -> "high-speed-fps-range-unavailable"
+        }
+        val qualityTier = StreamQualityTier.fromPercent(streamQuality)
+        val highSpeedEnabled = highSpeedRange != null
+        val previewSize = if (highSpeedEnabled) {
+            outputSize
+        } else {
+            repository.choosePreviewSize(capabilities, outputSize)
         }
         return CameraStreamConfig(
             option = option,
             outputSize = outputSize,
             mjpegSize = if (useFullMjpegSize) outputSize else repository.chooseMjpegSize(capabilities, outputSize),
-            jpegQuality = streamQuality,
-            streamQuality = streamQuality,
+            previewSize = previewSize,
+            jpegQuality = qualityTier.jpegQuality,
+            streamQuality = qualityTier.percent,
             targetFps = targetFps,
             targetFpsRange = targetRange,
             zoomRatio = runtimeControls.zoomRatio,
@@ -96,7 +105,7 @@ object CameraStreamConfigs {
             torchEnabled = runtimeControls.torchEnabled,
             h264Enabled = h264Enabled,
             mjpegPipeline = mjpegPipeline,
-            highSpeedVideoEnabled = highSpeedRange != null,
+            highSpeedVideoEnabled = highSpeedEnabled,
             regularFallbackFpsRange = regularFallbackRange,
             highSpeedVideoFallbackReason = highSpeedFallbackReason
         )

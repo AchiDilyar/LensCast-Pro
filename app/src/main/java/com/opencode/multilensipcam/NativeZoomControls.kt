@@ -9,10 +9,14 @@ object NativeZoomControls {
         capabilities: CameraCapabilities?,
         allOptions: List<CameraLensOption>
     ): Range<Float>? {
-        val selected = option ?: return capabilities?.zoomRatioRange
         val baseRange = capabilities?.zoomRatioRange ?: return null
+        val cappedUpper = minOf(baseRange.upper, PreviewZoom.MAX_ZOOM_RATIO)
+        if (cappedUpper <= baseRange.lower) {
+            return Range(baseRange.lower, baseRange.lower)
+        }
+        val selected = option ?: return Range(baseRange.lower, cappedUpper)
         val lowerBound = repository.inferNativeZoomRatio(selected, capabilities, allOptions) ?: baseRange.lower
-        return Range(lowerBound.coerceIn(baseRange.lower, baseRange.upper), baseRange.upper)
+        return Range(lowerBound.coerceIn(baseRange.lower, cappedUpper), cappedUpper)
     }
 
     fun defaultRatio(
@@ -22,6 +26,6 @@ object NativeZoomControls {
         allOptions: List<CameraLensOption>
     ): Float? {
         val range = effectiveRange(repository, option, capabilities, allOptions) ?: return null
-        return repository.inferNativeZoomRatio(option, capabilities, allOptions) ?: range.lower
+        return repository.inferNativeZoomRatio(option, capabilities, allOptions) ?: 1f.coerceIn(range.lower, range.upper)
     }
 }

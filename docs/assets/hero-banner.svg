@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="340" viewBox="0 0 1200 340"
+     role="img" aria-labelledby="hero-title hero-desc">
+  <title id="hero-title">全镜直播Pro · LensCast Pro — 免费开源手机无线摄像头，零水印直连 OBS</title>
+  <desc id="hero-desc">Obsidian studio hero banner for LensCast Pro v1.0.0 featuring a multi-lens camera optic, Hasselblad Amber indicator, zoom scale from 0.6x to 10x, and consumer highlights: free open-source, zero forced watermark, up to 4K 120fps, and direct OBS / RTSP support.</desc>
+
+  <defs>
+    <radialGradient id="bgGlow" cx="76%" cy="46%" r="55%">
+      <stop offset="0%" stop-color="#1E1C22"/>
+      <stop offset="52%" stop-color="#101014"/>
+      <stop offset="100%" stop-color="#0B0B0E"/>
+    </radialGradient>
+
+    <radialGradient id="amberAmbient" cx="78%" cy="26%" r="28%">
+      <stop offset="0%" stop-color="#FF8A1F" stop-opacity="0.18"/>
+      <stop offset="60%" stop-color="#FF8A1F" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#FF8A1F" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="barrelOuter" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#4A4A55"/>
+      <stop offset="35%" stop-color="#1F1F25"/>
+      <stop offset="68%" stop-color="#2D2D36"/>
+      <stop offset="100%" stop-color="#121216"/>
+    </linearGradient>
+
+    <radialGradient id="lensGlass" cx="42%" cy="38%" r="62%">
+      <stop offset="0%" stop-color="#284B54" stop-opacity="0.72"/>
+      <stop offset="38%" stop-color="#13222A" stop-opacity="0.88"/>
+      <stop offset="72%" stop-color="#0C0F14"/>
+      <stop offset="100%" stop-color="#07070A"/>
+    </radialGradient>
+
+    <radialGradient id="lensCore" cx="45%" cy="42%" r="55%">
+      <stop offset="0%" stop-color="#3C7D87" stop-opacity="0.65"/>
+      <stop offset="45%" stop-color="#102129"/>
+      <stop offset="100%" stop-color="#06070A"/>
+    </radialGradient>
+
+    <radialGradient id="amberDotGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FF8A1F" stop-opacity="0.55"/>
+      <stop offset="60%" stop-color="#FF8A1F" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#FF8A1F" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="specArc" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9BE5EE" stop-opacity="0.48"/>
+      <stop offset="50%" stop-color="#4AB8C4" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#FF8A1F" stop-opacity="0.28"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Base Obsidian Rounded Canvas -->
+  <rect x="0.5" y="0.5" width="1199" height="339" rx="20" fill="url(#bgGlow)" stroke="#24242B" stroke-width="1"/>
+  <rect x="1" y="1" width="1198" height="338" rx="19.5" fill="url(#amberAmbient)"/>
+
+  <!-- Subtle Optical Viewfinder L-Corner Brackets -->
+  <g id="viewfinder-brackets" stroke="#34343E" stroke-width="1.5" fill="none" stroke-linecap="square">
+    <path d="M28 52 L28 28 L52 28"/>
+    <path d="M1148 28 L1172 28 L1172 52"/>
+    <path d="M28 288 L28 312 L52 312"/>
+    <path d="M1148 312 L1172 312 L1172 288"/>
+  </g>
+
+  <line x1="60" y1="248" x2="720" y2="248" stroke="#1E1E25" stroke-width="1"/>
+
+  <!-- Left Identity Block -->
+  <g id="title-block" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif">
+    <!-- Eyebrow -->
+    <circle cx="68" cy="70" r="5" fill="#FF8A1F"/>
+    <text x="84" y="76" fill="#FF8A1F" font-size="18" font-weight="600" letter-spacing="1.2"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace">FREE &amp; OPEN SOURCE · WIRELESS PHONE CAMERA</text>
+
+    <!-- Main Bilingual Title -->
+    <text x="60" y="142" fill="#F5F5F7" font-size="54" font-weight="700" letter-spacing="-0.5">全镜直播Pro</text>
+    <circle cx="388" cy="126" r="4.5" fill="#FF8A1F"/>
+    <text x="410" y="140" fill="#D4D4DC" font-size="38" font-weight="600" letter-spacing="-0.3">LensCast Pro</text>
+
+    <!-- Plain-language Value Proposition -->
+    <text x="62" y="190" fill="#E8E8EE" font-size="22" font-weight="500">免费开源的 Android 无线摄像头，零水印直连 OBS 与浏览器</text>
+    <text x="62" y="224" fill="#9898A2" font-size="19" font-weight="400">Turn your Android phone into a clean, low-latency wireless camera for OBS</text>
+
+    <!-- Consumer Metadata Pills -->
+    <g id="meta-pills" transform="translate(62 266)" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', sans-serif" font-size="17" font-weight="600">
+      <rect x="0" y="0" width="90" height="36" rx="8" fill="#1D1510" stroke="#FF8A1F" stroke-opacity="0.55" stroke-width="1"/>
+      <text x="45" y="24" text-anchor="middle" fill="#FF8A1F" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">v1.0.0</text>
+
+      <rect x="104" y="0" width="164" height="36" rx="8" fill="#141419" stroke="#292932" stroke-width="1"/>
+      <text x="186" y="24" text-anchor="middle" fill="#DCDCE4">零水印 · ~5 MB</text>
+
+      <rect x="282" y="0" width="166" height="36" rx="8" fill="#141419" stroke="#292932" stroke-width="1"/>
+      <text x="365" y="24" text-anchor="middle" fill="#DCDCE4">最高 4K / 120fps</text>
+
+      <rect x="462" y="0" width="170" height="36" rx="8" fill="#141419" stroke="#292932" stroke-width="1"/>
+      <text x="547" y="24" text-anchor="middle" fill="#B8B8C4">OBS · 网页控制台</text>
+    </g>
+  </g>
+
+  <!-- Right Optical Multi-Lens Assembly + Focal Tick Ruler -->
+  <g id="optical-assembly">
+    <line x1="762" y1="170" x2="1056" y2="170" stroke="#202028" stroke-width="1"/>
+    <line x1="908" y1="36" x2="908" y2="304" stroke="#202028" stroke-width="1"/>
+
+    <circle cx="908" cy="170" r="112" fill="url(#barrelOuter)" stroke="#3D3D48" stroke-width="1.2"/>
+    <circle cx="908" cy="170" r="102" fill="#0E0E12" stroke="#2A2A33" stroke-width="1"/>
+    <circle cx="908" cy="170" r="90" fill="#14141A" stroke="#30303B" stroke-width="1" stroke-dasharray="3 4"/>
+    <circle cx="908" cy="170" r="78" fill="url(#lensGlass)" stroke="#3A4750" stroke-width="1.2"/>
+    <circle cx="908" cy="170" r="56" fill="none" stroke="url(#specArc)" stroke-width="1.8"/>
+    <circle cx="908" cy="170" r="38" fill="url(#lensCore)" stroke="#2A4049" stroke-width="1"/>
+    <circle cx="908" cy="170" r="16" fill="#06080B" stroke="#4D8692" stroke-opacity="0.45" stroke-width="1"/>
+    <ellipse cx="888" cy="148" rx="18" ry="8" transform="rotate(-32 888 148)" fill="#9EE7F0" fill-opacity="0.18"/>
+    <circle cx="922" cy="184" r="4.5" fill="#FF8A1F" fill-opacity="0.35"/>
+
+    <circle cx="1012" cy="240" r="34" fill="url(#barrelOuter)" stroke="#383842" stroke-width="1"/>
+    <circle cx="1012" cy="240" r="24" fill="#0B0C10" stroke="#29363D" stroke-width="1"/>
+    <rect x="1001" y="226" width="22" height="28" rx="4" fill="#122730" stroke="#4A8996" stroke-opacity="0.55" stroke-width="1"/>
+    <rect x="1006" y="232" width="12" height="16" rx="2" fill="#070B0E"/>
+
+    <circle cx="998" cy="86" r="24" fill="url(#amberDotGlow)"/>
+    <circle cx="998" cy="86" r="6.5" fill="#FF8A1F"/>
+    <circle cx="998" cy="86" r="2.2" fill="#FFE0BC"/>
+
+    <!-- Zoom Scale Ruler -->
+    <g id="focal-ruler" transform="translate(1078 58)" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace">
+      <line x1="0" y1="6" x2="0" y2="218" stroke="#2A2A34" stroke-width="1.2"/>
+      <g stroke="#454552" stroke-width="1.2" stroke-linecap="round">
+        <line x1="0" y1="22" x2="8" y2="22"/>
+        <line x1="0" y1="38" x2="8" y2="38"/>
+        <line x1="0" y1="72" x2="8" y2="72"/>
+        <line x1="0" y1="88" x2="8" y2="88"/>
+        <line x1="0" y1="122" x2="8" y2="122"/>
+        <line x1="0" y1="138" x2="8" y2="138"/>
+        <line x1="0" y1="172" x2="8" y2="172"/>
+        <line x1="0" y1="188" x2="8" y2="188"/>
+        <line x1="0" y1="204" x2="8" y2="204"/>
+      </g>
+      <line x1="0" y1="6" x2="15" y2="6" stroke="#B8B8C4" stroke-width="1.6" stroke-linecap="round"/>
+      <text x="24" y="12" fill="#B8B8C4" font-size="18" font-weight="600">10×</text>
+
+      <line x1="0" y1="56" x2="15" y2="56" stroke="#B8B8C4" stroke-width="1.6" stroke-linecap="round"/>
+      <text x="24" y="62" fill="#B8B8C4" font-size="18" font-weight="600">6×</text>
+
+      <line x1="0" y1="106" x2="15" y2="106" stroke="#B8B8C4" stroke-width="1.6" stroke-linecap="round"/>
+      <text x="24" y="112" fill="#B8B8C4" font-size="18" font-weight="600">3×</text>
+
+      <line x1="-4" y1="156" x2="18" y2="156" stroke="#FF8A1F" stroke-width="2.6" stroke-linecap="round"/>
+      <text x="24" y="162" fill="#FF8A1F" font-size="20" font-weight="700">1×</text>
+
+      <line x1="0" y1="218" x2="15" y2="218" stroke="#B8B8C4" stroke-width="1.6" stroke-linecap="round"/>
+      <text x="24" y="224" fill="#B8B8C4" font-size="18" font-weight="600">0.6×</text>
+    </g>
+  </g>
+</svg>

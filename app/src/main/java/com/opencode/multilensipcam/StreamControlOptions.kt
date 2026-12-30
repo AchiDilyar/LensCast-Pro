@@ -2,6 +2,20 @@ package com.opencode.multilensipcam
 
 import android.util.Size
 
+enum class StreamQualityTier(val key: String, val percent: Int, val jpegQuality: Int) {
+    LOW("low", 50, 50),
+    MEDIUM("medium", 75, 75),
+    HIGH("high", 100, 98);
+
+    companion object {
+        fun fromKey(key: String?): StreamQualityTier? =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) }
+
+        fun fromPercent(percent: Int): StreamQualityTier =
+            entries.minByOrNull { kotlin.math.abs(it.percent - percent) } ?: MEDIUM
+    }
+}
+
 data class StreamPreset(
     val label: String,
     val width: Int,
@@ -12,7 +26,7 @@ data class StreamPreset(
 
 data class StreamFpsSelection(
     val targetFps: Int?,
-    val unlimitedFpsSelected: Boolean
+    val unlimitedFpsSelected: Boolean = false
 )
 
 data class StreamPresetSelection(
@@ -23,15 +37,15 @@ data class StreamPresetSelection(
 )
 
 object StreamControlOptions {
-    val qualityOptions = listOf(30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100)
+    val defaultQualityTier: StreamQualityTier = StreamQualityTier.MEDIUM
+    val defaultQuality: Int = StreamQualityTier.MEDIUM.percent
+    val qualityOptions: List<Int> = StreamQualityTier.entries.map { it.percent }
 
     val preset1080p30 = StreamPreset("1080p 30fps 75%", 1920, 1080, 30, 75)
-    val preset4k30 = StreamPreset("4K 30fps 60%", 3840, 2160, 30, 60)
+    val preset4k30 = StreamPreset("4K 30fps 75%", 3840, 2160, 30, 75)
     val preset720p30 = StreamPreset("720p 30fps 100%", 1280, 720, 30, 100)
-    val preset720p60 = StreamPreset("720p 60fps 85%", 1280, 720, 60, 85)
+    val preset720p60 = StreamPreset("720p 60fps 75%", 1280, 720, 60, 75)
     val preset1080p60 = StreamPreset("1080p 60fps 75%", 1920, 1080, 60, 75)
-
-    const val defaultQuality = 60
 
     fun presetForKey(key: String): StreamPreset? {
         return when (key) {
@@ -49,44 +63,34 @@ object StreamControlOptions {
         capabilities: CameraCapabilities,
         selectedOutputSize: Size?,
         selectedTargetFps: Int?,
-        unlimitedFpsSelected: Boolean,
+        unlimitedFpsSelected: Boolean = false,
         requestedFps: Int?,
-        requestedUnlimitedFps: Boolean?
+        @Suppress("UNUSED_PARAMETER")
+        requestedUnlimitedFps: Boolean? = null
     ): StreamFpsSelection? {
-        var nextTargetFps = selectedTargetFps
-        var nextUnlimitedFpsSelected = unlimitedFpsSelected
-        var changed = false
         val outputSize = selectedOutputSize ?: repository.chooseRecommendedSize(capabilities)
-        val userFpsOptions = repository.listTargetFpsOptions(capabilities, outputSize)
+        val supportedTiers = repository.supportedFixedFpsTiers(capabilities, outputSize)
         val requestedNearestFps = requestedFps?.let { fps ->
-            userFpsOptions.minByOrNull { kotlin.math.abs(it - fps) }
+            supportedTiers.minByOrNull { kotlin.math.abs(it - fps) }
         }
 
-        requestedNearestFps?.let { nearest ->
-            if (nearest != nextTargetFps || nextUnlimitedFpsSelected) {
-                nextTargetFps = nearest
-                nextUnlimitedFpsSelected = false
-                changed = true
+        val nextTargetFps = requestedNearestFps
+            ?: if (unlimitedFpsSelected) {
+                selectedTargetFps?.let { fps ->
+                    supportedTiers.minByOrNull { kotlin.math.abs(it - fps) }
+                } ?: supportedTiers.firstOrNull { it == 30 }
+                    ?: supportedTiers.firstOrNull()
+                    ?: repository.chooseRecommendedFps(capabilities)
+            } else {
+                selectedTargetFps
             }
-        }
 
-        requestedUnlimitedFps?.let { unlimited ->
-            if (unlimited != nextUnlimitedFpsSelected) {
-                nextUnlimitedFpsSelected = unlimited
-                nextTargetFps = if (unlimited) {
-                    repository.chooseHighestFps(capabilities)
-                } else {
-                    requestedNearestFps
-                        ?: userFpsOptions.firstOrNull { it == 30 }
-                        ?: userFpsOptions.firstOrNull()
-                        ?: repository.chooseRecommendedFps(capabilities).coerceAtMost(30)
-                }
-                changed = true
-            }
-        }
-
+        val changed = nextTargetFps != selectedTargetFps || unlimitedFpsSelected
         return if (changed) {
-            StreamFpsSelection(nextTargetFps, nextUnlimitedFpsSelected)
+            StreamFpsSelection(
+                targetFps = nextTargetFps,
+                unlimitedFpsSelected = false
+            )
         } else {
             null
         }
@@ -97,10 +101,10 @@ object StreamControlOptions {
         capabilities: CameraCapabilities,
         preset: StreamPreset
     ): Boolean {
-        if (preset.fps != 60) return true
+        if (preset.fps < 60) return true
         val presetSize = Size(preset.width, preset.height)
         return presetSize in capabilities.outputSizes &&
-            preset.fps in repository.listTargetFpsOptions(capabilities, presetSize)
+            preset.fps in repository.supportedFixedFpsTiers(capabilities, presetSize)
     }
 
     fun resolvePresetSelection(
@@ -110,11 +114,8 @@ object StreamControlOptions {
     ): StreamPresetSelection {
         val outputSize = repository.findSupportedOrNearestSize(capabilities, preset.width, preset.height)
             ?: repository.chooseRecommendedSize(capabilities)
-        val targetFps = if (preset.fps in repository.listTargetFpsOptions(capabilities, outputSize)) {
-            preset.fps
-        } else {
-            repository.chooseTargetFpsRange(capabilities, preset.fps)?.upper
-        } ?: repository.listTargetFpsOptions(capabilities, outputSize).minByOrNull { kotlin.math.abs(it - preset.fps) }
+        val supportedTiers = repository.supportedFixedFpsTiers(capabilities, outputSize)
+        val targetFps = supportedTiers.minByOrNull { kotlin.math.abs(it - preset.fps) }
             ?: repository.chooseRecommendedFps(capabilities)
         return StreamPresetSelection(
             outputSize = outputSize,
@@ -125,6 +126,6 @@ object StreamControlOptions {
     }
 
     fun nearestQuality(value: Int): Int {
-        return qualityOptions.minByOrNull { kotlin.math.abs(it - value) } ?: defaultQuality
+        return StreamQualityTier.fromPercent(value).percent
     }
 }

@@ -5,23 +5,23 @@ import android.util.Size
 
 data class ResolutionEntry(
     val label: String,
-    val size: Size?,
-    val isManual: Boolean
+    val size: Size
 )
 
 data class FpsEntry(
     val label: String,
-    val value: Int?,
-    val isUnlimited: Boolean
+    val value: Int,
+    val supported: Boolean
 )
 
 data class NativeControlSnapshot(
     val capabilities: CameraCapabilities,
     val resolutionEntries: List<ResolutionEntry>,
+    val supportedFpsTiers: List<Int>,
     val fpsEntries: List<FpsEntry>,
     val availableFocusModes: List<FocusMode>,
     val selectedOutputSize: Size,
-    val selectedTargetFps: Int?,
+    val selectedTargetFps: Int,
     val selectedFocusMode: FocusMode,
     val selectedZoomRatio: Float?,
     val selectedFocusDistance: Float?,
@@ -46,15 +46,12 @@ object NativeControlSnapshots {
         selectedFocusDistance: Float?,
         selectedExposureCompensation: Int,
         selectedTorchEnabled: Boolean,
-        isUnlimitedFpsSelected: Boolean,
-        resetCameraSpecificValues: Boolean,
-        manualResolutionLabel: String,
-        unlimitedFpsLabel: String
+        resetCameraSpecificValues: Boolean
     ): NativeControlSnapshot {
         val selectableSizes = repository.listSelectableSizes(capabilities)
         val resolutionEntries = selectableSizes.map { size ->
-            ResolutionEntry(label = repository.sizeLabel(size), size = size, isManual = false)
-        } + ResolutionEntry(label = manualResolutionLabel, size = null, isManual = true)
+            ResolutionEntry(label = repository.sizeLabel(size), size = size)
+        }
         val zoomRange = NativeZoomControls.effectiveRange(repository, option, capabilities, allOptions)
         val manualFocusSupported = repository.hasManualFocus(capabilities)
         val exposureRange = capabilities.exposureCompensationRange
@@ -63,40 +60,53 @@ object NativeControlSnapshots {
         } else {
             listOf(FocusMode.AUTO)
         }
-        val resolvedFocusMode = selectedFocusMode.takeIf { it in availableFocusModes } ?: FocusMode.AUTO
+        val resolvedFocusMode = if (resetCameraSpecificValues) {
+            FocusMode.AUTO
+        } else {
+            selectedFocusMode.takeIf { it in availableFocusModes } ?: FocusMode.AUTO
+        }
         val resolvedOutputSize = selectedOutputSize
             ?.takeIf { it in capabilities.outputSizes }
             ?: repository.chooseRecommendedSize(capabilities)
-        val userFpsOptions = repository.listTargetFpsOptions(capabilities, resolvedOutputSize)
-        val fpsEntries = userFpsOptions.map { fps -> FpsEntry("$fps fps", fps, isUnlimited = false) } +
-            FpsEntry(unlimitedFpsLabel, repository.chooseHighestFps(capabilities), isUnlimited = true)
-        val resolvedTargetFps = if (!isUnlimitedFpsSelected) {
-            selectedTargetFps
-                ?.takeIf { it in userFpsOptions }
-                ?: userFpsOptions.firstOrNull { it == 30 }
-                ?: userFpsOptions.firstOrNull()
-                ?: repository.chooseRecommendedFps(capabilities).coerceAtMost(30)
-        } else {
-            repository.chooseHighestFps(capabilities)
+        val supportedFpsTiers = repository.supportedFixedFpsTiers(capabilities, resolvedOutputSize)
+        val fpsEntries = FrameRatePolicy.FIXED_TIERS.map { fps ->
+            FpsEntry(
+                label = "$fps fps",
+                value = fps,
+                supported = fps in supportedFpsTiers
+            )
         }
+        val resolvedTargetFps = selectedTargetFps
+            ?.takeIf { it in supportedFpsTiers }
+            ?: supportedFpsTiers.firstOrNull { it == 30 }
+            ?: supportedFpsTiers.firstOrNull()
+            ?: 30
         val resolvedZoomRatio = when {
-            resetCameraSpecificValues || zoomRange == null -> NativeZoomControls.defaultRatio(repository, option, capabilities, allOptions)
+            zoomRange == null -> null
+            resetCameraSpecificValues -> NativeZoomControls.defaultRatio(repository, option, capabilities, allOptions)
+                ?.coerceIn(zoomRange.lower, zoomRange.upper)
             selectedZoomRatio != null -> selectedZoomRatio.coerceIn(zoomRange.lower, zoomRange.upper)
-            else -> null
+            else -> NativeZoomControls.defaultRatio(repository, option, capabilities, allOptions)
+                ?.coerceIn(zoomRange.lower, zoomRange.upper)
         }
         val resolvedFocusDistance = if (resetCameraSpecificValues || selectedFocusDistance == null) {
             0f
         } else {
             selectedFocusDistance.coerceIn(0f, capabilities.minimumFocusDistance)
         }
-        val resolvedExposureCompensation = exposureRange?.let { range ->
-            selectedExposureCompensation.coerceIn(range.lower, range.upper)
-        } ?: 0
-        val resolvedTorchEnabled = capabilities.flashAvailable && selectedTorchEnabled
+        val resolvedExposureCompensation = if (resetCameraSpecificValues) {
+            0
+        } else {
+            exposureRange?.let { range ->
+                selectedExposureCompensation.coerceIn(range.lower, range.upper)
+            } ?: 0
+        }
+        val resolvedTorchEnabled = capabilities.flashAvailable && !resetCameraSpecificValues && selectedTorchEnabled
 
         return NativeControlSnapshot(
             capabilities = capabilities,
             resolutionEntries = resolutionEntries,
+            supportedFpsTiers = supportedFpsTiers,
             fpsEntries = fpsEntries,
             availableFocusModes = availableFocusModes,
             selectedOutputSize = resolvedOutputSize,

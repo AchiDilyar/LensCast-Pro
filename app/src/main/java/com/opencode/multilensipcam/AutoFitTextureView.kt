@@ -4,19 +4,23 @@ import android.content.Context
 import android.graphics.Matrix
 import android.util.AttributeSet
 import android.view.TextureView
-import kotlin.math.max
-import kotlin.math.min
 
+/**
+ * Exact aspect-preserving WYSIWYG camera viewfinder.
+ * Measures to the largest rectangle matching [ratioWidth]:[ratioHeight] that fits inside its parent
+ * without cropping, and applies exact rotation + aspect-preserving scaling for all 4 OS display
+ * rotations (0°, 90°, 180°, 270°).
+ */
 class AutoFitTextureView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0
 ) : TextureView(context, attrs, defStyleAttr) {
-    private var ratioWidth = 16
-    private var ratioHeight = 9
+    private var ratioWidth = 9
+    private var ratioHeight = 16
     private var bufferWidth = 0
     private var bufferHeight = 0
-    private var previewRotationDegrees = 0
+    private var displayRotationDegrees = 0
     private var adjustmentRotationDegrees = 0
     private var adjustmentScale = 1f
     private var adjustmentStretchX = 1f
@@ -40,16 +44,17 @@ class AutoFitTextureView @JvmOverloads constructor(
 
     fun setAspectRatio(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
+        if (ratioWidth == width && ratioHeight == height) return
         ratioWidth = width
         ratioHeight = height
         requestLayout()
         post { applyPreviewTransform() }
     }
 
-    fun configurePreview(bufferWidth: Int, bufferHeight: Int, rotationDegrees: Int) {
+    fun configurePreview(bufferWidth: Int, bufferHeight: Int, displayRotationDegrees: Int) {
         this.bufferWidth = bufferWidth
         this.bufferHeight = bufferHeight
-        this.previewRotationDegrees = rotationDegrees
+        this.displayRotationDegrees = displayRotationDegrees
         post { applyPreviewTransform() }
     }
 
@@ -67,20 +72,19 @@ class AutoFitTextureView @JvmOverloads constructor(
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val width = MeasureSpec.getSize(widthMeasureSpec)
-        val height = MeasureSpec.getSize(heightMeasureSpec)
+        val vw = MeasureSpec.getSize(widthMeasureSpec)
+        val vh = MeasureSpec.getSize(heightMeasureSpec)
 
-        if (fillParent || rawTransform || ratioWidth == 0 || ratioHeight == 0) {
-            setMeasuredDimension(width, height)
+        if (fillParent || rawTransform || ratioWidth <= 0 || ratioHeight <= 0 || vw <= 0 || vh <= 0) {
+            setMeasuredDimension(vw, vh)
             return
         }
 
-        val scaledHeight = width * ratioHeight / ratioWidth
-        if (height == 0 || scaledHeight <= height) {
-            setMeasuredDimension(width, scaledHeight)
+        // Largest exact ratioWidth:ratioHeight rectangle fitting inside viewfinder (zero crop, zero skew).
+        if (vw * ratioHeight <= vh * ratioWidth) {
+            setMeasuredDimension(vw, vw * ratioHeight / ratioWidth)
         } else {
-            val scaledWidth = height * ratioWidth / ratioHeight
-            setMeasuredDimension(scaledWidth, height)
+            setMeasuredDimension(vh * ratioWidth / ratioHeight, vh)
         }
     }
 
@@ -90,7 +94,7 @@ class AutoFitTextureView @JvmOverloads constructor(
     }
 
     private fun applyPreviewTransform() {
-        if (width == 0 || height == 0 || bufferWidth == 0 || bufferHeight == 0) {
+        if (width <= 0 || height <= 0 || bufferWidth <= 0 || bufferHeight <= 0) {
             return
         }
         if (rawTransform) {
@@ -98,30 +102,25 @@ class AutoFitTextureView @JvmOverloads constructor(
             return
         }
 
-        val rotation = ((previewRotationDegrees % 360) + 360) % 360
-        val transformRotation = -rotation - 90 + adjustmentRotationDegrees
-        val effectiveRotation = ((transformRotation % 360) + 360) % 360
-        val centerX = width / 2f
-        val centerY = height / 2f
-        val rotatedWidth = if (effectiveRotation == 90 || effectiveRotation == 270) bufferHeight.toFloat() else bufferWidth.toFloat()
-        val rotatedHeight = if (effectiveRotation == 90 || effectiveRotation == 270) bufferWidth.toFloat() else bufferHeight.toFloat()
-        val aspectWidth = if (fillParent) bufferWidth.toFloat() else rotatedWidth
-        val aspectHeight = if (fillParent) bufferHeight.toFloat() else rotatedHeight
-        val fitScale = min(width / aspectWidth, height / aspectHeight)
-        val fillScale = max(width / aspectWidth, height / aspectHeight)
-        val targetScale = if (fillParent) fillScale else fitScale
-        val targetWidth = aspectWidth * targetScale
-        val targetHeight = aspectHeight * targetScale
-        val baseWidth = if (effectiveRotation == 90 || effectiveRotation == 270) height.toFloat() else width.toFloat()
-        val baseHeight = if (effectiveRotation == 90 || effectiveRotation == 270) width.toFloat() else height.toFloat()
+        val viewW = width.toFloat()
+        val viewH = height.toFloat()
+        val centerX = viewW / 2f
+        val centerY = viewH / 2f
+
+        val displayDeg = ((displayRotationDegrees % 360) + 360) % 360
+        val transformRotation = -displayDeg + adjustmentRotationDegrees
+        val swapped = displayDeg == 90 || displayDeg == 270
+        val baseW = if (swapped) viewH else viewW
+        val baseH = if (swapped) viewW else viewH
+        val scaleX = (viewW / baseW) * adjustmentScale * adjustmentStretchX
+        val scaleY = (viewH / baseH) * adjustmentScale * adjustmentStretchY
 
         val matrix = Matrix().apply {
-            postTranslate(-width / 2f, -height / 2f)
-            postRotate(transformRotation.toFloat())
-            postScale(
-                targetWidth / baseWidth * adjustmentScale * adjustmentStretchX,
-                targetHeight / baseHeight * adjustmentScale * adjustmentStretchY
-            )
+            postTranslate(-centerX, -centerY)
+            if (transformRotation != 0) {
+                postRotate(transformRotation.toFloat())
+            }
+            postScale(scaleX, scaleY)
             postTranslate(centerX, centerY)
         }
         setTransform(matrix)

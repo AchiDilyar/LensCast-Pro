@@ -8,7 +8,7 @@ object WebCleanFeedPage {
         <head>
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>LensCast</title>
+          <title>LensCast Pro</title>
           <style>
             html, body, img { width: 100%; height: 100%; margin: 0; background: black; overflow: hidden; }
             img { display: block; object-fit: contain; visibility: hidden; }

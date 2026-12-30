@@ -21,7 +21,7 @@ object NativeRuntimeControls {
     ): NativeRuntimeControlValues {
         val zoomRange = NativeZoomControls.effectiveRange(repository, option, capabilities, allOptions)
         val zoomRatio = zoomRange?.let { range ->
-            (selectedZoomRatio ?: range.lower).coerceIn(range.lower, range.upper)
+            (selectedZoomRatio ?: 1f).coerceIn(range.lower, range.upper)
         }
         val focusDistance = if (selectedFocusMode == FocusMode.MANUAL && repository.hasManualFocus(capabilities)) {
             (selectedFocusDistance ?: 0f).coerceIn(0f, capabilities.minimumFocusDistance)

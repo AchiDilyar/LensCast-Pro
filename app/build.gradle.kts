@@ -1,6 +1,3 @@
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -13,11 +10,11 @@ android {
     val localDebugKeystore = rootProject.file(".android/debug.keystore")
 
     defaultConfig {
-        applicationId = "com.opencode.multilensipcam"
+        applicationId = "com.opencode.multilensipcam.pro"
         minSdk = 25
         targetSdk = 34
-        versionCode = 100
-        versionName = "0.5.31"
+        versionCode = 10000
+        versionName = "1.0.0"
     }
 
     signingConfigs {
@@ -37,6 +34,11 @@ android {
         }
         release {
             isMinifyEnabled = false
+            signingConfig = if (localDebugKeystore.isFile) {
+                signingConfigs.getByName("localDebug")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -74,44 +76,81 @@ val archiveDebugApkOutputs = {
         throw GradleException("Debug APK not found at ${sourceApk.absolutePath}")
     }
 
-    val timestamp = LocalDateTime.now()
-        .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
     val versionName = android.defaultConfig.versionName ?: "0.0.0"
-    val versionCode = android.defaultConfig.versionCode ?: 0
-    val archiveName = "LensCast-debug-v$versionName-$versionCode-$timestamp.apk"
-    val latestName = "LensCast-debug-latest.apk"
+    val outputName = "LensCast-Pro-v$versionName-debug.apk"
 
     copy {
         from(sourceApk)
         into(debugDir)
-        rename { archiveName }
+        rename { outputName }
     }
 
     delete(fileTree(rootDir) {
-        include("LensCast-debug-latest*.apk")
+        include("LensCastPro-debug-latest*.apk", "LensCast-Pro-v*-debug.apk")
     })
 
     copy {
         from(sourceApk)
         into(rootDir)
-        rename { latestName }
+        rename { outputName }
     }
 
-    logger.lifecycle("Archived debug APK: ${debugDir.resolve(archiveName).absolutePath}")
-    logger.lifecycle("Updated latest debug APK: ${rootDir.resolve(latestName).absolutePath}")
+    logger.lifecycle("Archived debug APK: ${debugDir.resolve(outputName).absolutePath}")
+    logger.lifecycle("Updated root debug APK: ${rootDir.resolve(outputName).absolutePath}")
+}
+
+val archiveReleaseApkOutputs = {
+    val releaseDir = layout.buildDirectory.dir("outputs/apk/release").get().asFile
+    val sourceApk = releaseDir.resolve("app-release.apk")
+    if (!sourceApk.isFile) {
+        throw GradleException("Signed release APK not found at ${sourceApk.absolutePath}")
+    }
+
+    val versionName = android.defaultConfig.versionName ?: "0.0.0"
+    val outputName = "LensCast-Pro-v$versionName.apk"
+
+    copy {
+        from(sourceApk)
+        into(releaseDir)
+        rename { outputName }
+    }
+
+    copy {
+        from(sourceApk)
+        into(rootDir)
+        rename { outputName }
+    }
+
+    logger.lifecycle("Archived release APK: ${releaseDir.resolve(outputName).absolutePath}")
+    logger.lifecycle("Updated root release APK: ${rootDir.resolve(outputName).absolutePath}")
 }
 
 tasks.register("archiveDebugApk") {
     group = "build"
-    description = "Archives the debug APK with version/timestamp and refreshes the project-root latest APK copy."
+    description = "Archives the debug APK as LensCast-Pro-v<version>-debug.apk."
 
     doLast {
         archiveDebugApkOutputs()
+    }
+}
+
+tasks.register("archiveReleaseApk") {
+    group = "build"
+    description = "Archives the signed release APK as LensCast-Pro-v<version>.apk."
+
+    doLast {
+        archiveReleaseApkOutputs()
     }
 }
 
 tasks.matching { it.name == "assembleDebug" }.configureEach {
     doLast {
         archiveDebugApkOutputs()
+    }
+}
+
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    doLast {
+        archiveReleaseApkOutputs()
     }
 }

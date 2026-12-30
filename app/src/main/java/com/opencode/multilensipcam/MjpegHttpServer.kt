@@ -87,6 +87,10 @@ class MjpegHttpServer(
             while (running.get()) {
                 try {
                     val client = socket.accept()
+                    runCatching {
+                        client.tcpNoDelay = true
+                        client.sendBufferSize = SOCKET_SEND_BUFFER_BYTES
+                    }
                     clients += client
                     currentExecutor.execute { handleClient(client) }
                 } catch (_: Exception) {
@@ -472,5 +476,8 @@ class MjpegHttpServer(
         return if (thenMs > 0L) nowMs - thenMs else null
     }
 
+    private companion object {
+        const val SOCKET_SEND_BUFFER_BYTES = 256 * 1024
+    }
 }
 

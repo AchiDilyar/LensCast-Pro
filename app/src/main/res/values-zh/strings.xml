@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">全镜直播Pro</string>
+    <string name="brand_subtitle">LensCast Pro</string>
+
+    <!-- Camera HUD & Controls -->
+    <string name="cam_go_live">开始直播</string>
+    <string name="cam_stop_live">结束直播</string>
+    <string name="cam_live_badge">直播中</string>
+    <string name="cam_ready_badge">待命</string>
+    <string name="cam_rear">后置</string>
+    <string name="cam_front">前置</string>
+    <string name="cam_size">分辨率</string>
+    <string name="cam_fps">帧率</string>
+    <string name="cam_focus">对焦</string>
+    <string name="cam_quality">画质</string>
+    <string name="cam_quality_low">低</string>
+    <string name="cam_quality_medium">中</string>
+    <string name="cam_quality_high">高</string>
+    <string name="cam_manual_focus_short">MF</string>
+    <string name="cam_manual_focus_label">手动对焦</string>
+    <string name="cam_auto_focus_short">AF</string>
+    <string name="cam_switch_camera">切换前后摄</string>
+    <string name="cam_torch_on">开启补光</string>
+    <string name="cam_torch_off">关闭补光</string>
+    <string name="cam_mic_on">开启麦克风</string>
+    <string name="cam_mic_off">静音麦克风</string>
+    <string name="cam_links">推流地址</string>
+    <string name="cam_blackout">黑屏省电</string>
+    <string name="cam_settings">设置</string>
+    <string name="cam_close">关闭</string>
+    <string name="cam_permission_required">请允许相机权限</string>
+
+    <!-- Flat Settings Page: Links -->
+    <string name="links_sheet_title">推流与控制地址</string>
+    <string name="links_sheet_subtitle">点击任意行即可一键复制</string>
+    <string name="links_clean_title">纯净画面输出地址</string>
+    <string name="links_rtsp_title">RTSP推流地址</string>
+    <string name="links_rtsp_unavailable">RTSP 暂不可用</string>
+    <string name="links_dashboard_title">网页控制台地址</string>
+    <string name="links_copied_toast">已复制：%1$s</string>
+    <string name="links_copy_desc">复制地址</string>
+
+    <!-- Flat Settings Page: Watermark -->
+    <string name="settings_sheet_title">设置</string>
+    <string name="settings_links_section">推流与访问地址</string>
+    <string name="settings_watermark_section">信息水印</string>
+    <string name="settings_watermark_toggle">信息水印</string>
+    <string name="settings_watermark_size">水印尺寸</string>
+    <string name="settings_watermark_style">水印样式</string>
+    <string name="overlay_size_xs">极小</string>
+    <string name="overlay_size_s">小</string>
+    <string name="overlay_size_m">标准</string>
+    <string name="overlay_size_l">大</string>
+    <string name="overlay_size_xl">极大</string>
+    <string name="overlay_theme_capsule">极简胶囊</string>
+    <string name="overlay_theme_monitor_hud">监视器 HUD</string>
+    <string name="overlay_theme_film_line">轻奢细线</string>
+    <string name="settings_quick_actions">快捷操作</string>
+    <string name="settings_blackout_title">黑屏省电模式</string>
+    <string name="settings_blackout_subtitle">熄屏保持 OLED 省电，后台持续推流</string>
+    <string name="settings_current_setup">当前推流参数</string>
+
+    <!-- Legacy compatibility keys -->
+    <string name="ui_blackout_mode">黑屏省电模式</string>
+</resources>

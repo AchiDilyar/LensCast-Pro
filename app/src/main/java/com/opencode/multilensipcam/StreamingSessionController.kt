@@ -1,6 +1,5 @@
 package com.opencode.multilensipcam
 
-import android.content.pm.ActivityInfo
 import android.graphics.SurfaceTexture
 import android.util.Size
 
@@ -13,7 +12,6 @@ data class StreamingStartRequest(
     val useFullMjpegSize: Boolean,
     val streamQuality: Int,
     val selectedTargetFps: Int?,
-    val unlimitedFpsSelected: Boolean,
     val runtimeControls: NativeRuntimeControlValues?,
     val focusMode: FocusMode,
     val mjpegPipeline: MjpegPipeline
@@ -25,7 +23,6 @@ class StreamingSessionController(
     private val streamer: CameraStreamer,
     private val startRequestProvider: () -> StreamingStartRequest,
     private val setPanelOpen: (Boolean) -> Unit,
-    private val setRequestedOrientation: (Int) -> Unit,
     private val setKeepScreenOn: (Boolean) -> Unit,
     private val updatePreviewPresentation: (Size, Int) -> Unit,
     private val updatePreviewFillMode: () -> Unit,
@@ -39,13 +36,30 @@ class StreamingSessionController(
     private val stopAudio: () -> Unit,
     private val runOnUiThread: (() -> Unit) -> Unit
 ) {
+    @Volatile
     var isStreaming: Boolean = false
         private set
 
+    var isPreviewing = false
+        private set
+
+    @Volatile
     var h264EnabledForSession: Boolean = false
         private set
 
-    fun start() {
+    fun start() = openCamera(live = true)
+
+    fun preview() {
+        if (!isStreaming && !isPreviewing) openCamera(live = false)
+    }
+
+    fun releasePreview() {
+        if (!isPreviewing) return
+        isPreviewing = false
+        streamer.stop()
+    }
+
+    private fun openCamera(live: Boolean) {
         val request = startRequestProvider()
         if (request.cameraScanInProgress) {
             updateStatus("Camera scan in progress")
@@ -68,28 +82,31 @@ class StreamingSessionController(
             useFullMjpegSize = request.useFullMjpegSize,
             streamQuality = request.streamQuality,
             selectedTargetFps = request.selectedTargetFps,
-            unlimitedFpsSelected = request.unlimitedFpsSelected,
             runtimeControls = runtimeControls,
             focusMode = request.focusMode,
-            h264Enabled = h264EnabledForSession,
+            h264Enabled = live && h264EnabledForSession,
             mjpegPipeline = request.mjpegPipeline
         )
 
         updatePreviewPresentation(config.outputSize, capabilities.sensorOrientation)
-        server.start()
+        if (live) server.start()
+        isStreaming = live
+        isPreviewing = !live
         try {
             streamer.start(config, texture)
         } catch (_: SecurityException) {
             stop("Camera permission required")
             return
         }
+        if (!live) {
+            updateStatus("Ready")
+            return
+        }
         if (audioEnabledProvider() && audioPermissionGranted()) {
             startAudio()
         }
-        isStreaming = true
         setPanelOpen(false)
         setKeepScreenOn(true)
-        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
         updatePreviewPresentation(config.outputSize, capabilities.sensorOrientation)
         updatePreviewFillMode()
         updateStreamingUiState()
@@ -99,6 +116,10 @@ class StreamingSessionController(
     }
 
     fun restart(reason: String) {
+        if (isPreviewing) {
+            openCamera(live = false)
+            return
+        }
         if (!isStreaming) return
         updateStatus(reason)
         stopAudio()
@@ -108,12 +129,12 @@ class StreamingSessionController(
     @Suppress("UNUSED_PARAMETER")
     fun stop(status: String, keepServerAlive: Boolean = false) {
         isStreaming = false
+        isPreviewing = false
         h264EnabledForSession = false
         stopAudio()
         streamer.stop()
         server.closeActiveStreams()
-        setPanelOpen(true)
-        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT)
+        setPanelOpen(false)
         setKeepScreenOn(false)
         updatePreviewFillMode()
         updateStreamingUiState()
@@ -146,6 +167,7 @@ class StreamingSessionController(
 
     fun shutdown() {
         isStreaming = false
+        isPreviewing = false
         h264EnabledForSession = false
         stopAudio()
         streamer.stop()

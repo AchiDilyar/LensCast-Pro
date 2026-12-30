@@ -1,27 +1,28 @@
 package com.opencode.multilensipcam
 
+/**
+ * Applies validated [WebControlCommand] requests on the UI thread, coordinating stream restarts,
+ * live runtime camera updates, audio state, and per-frame video watermark overlay updates.
+ */
 class WebControlCoordinator(
     private val isStreaming: () -> Boolean,
     private val stopStreaming: (String, Boolean) -> Unit,
     private val startStreaming: () -> Unit,
     private val restartStreaming: (String) -> Unit,
-    private val applyStreamPreset: (StreamPreset) -> Unit,
-    private val getPreviewAdjustment: () -> PreviewAdjustment,
-    private val setPreviewAdjustment: (PreviewAdjustment) -> Unit,
-    private val applyPreviewAdjustment: () -> Unit,
     private val getMjpegPipeline: () -> MjpegPipeline,
     private val setMjpegPipeline: (MjpegPipeline) -> Unit,
     private val getMjpegFullSize: () -> Boolean,
     private val setMjpegFullSize: (Boolean) -> Unit,
     private val getVideoOverlayEnabled: () -> Boolean,
     private val setVideoOverlayEnabled: (Boolean) -> Unit,
+    private val getVideoOverlayTheme: () -> VideoOverlayTheme,
+    private val setVideoOverlayTheme: (VideoOverlayTheme) -> Unit,
     private val setVideoOverlaySize: (Int) -> Unit,
     private val applyAudioControl: (Boolean) -> Unit,
     private val applyWebCameraSelection: (WebControlCommand) -> Boolean,
     private val selectedOption: () -> CameraLensOption?,
     private val resolveCapabilities: (CameraLensOption) -> CameraCapabilities,
     private val setCurrentCapabilities: (CameraCapabilities) -> Unit,
-    private val applyRecommendedSettings: () -> Unit,
     private val applyWebResolutionSelection: (WebControlCommand, CameraCapabilities) -> Boolean,
     private val applyWebFpsSelection: (WebControlCommand, CameraCapabilities) -> Boolean,
     private val applyWebRuntimeControls: (WebControlCommand, CameraLensOption, CameraCapabilities, Boolean) -> Boolean,
@@ -35,35 +36,28 @@ class WebControlCoordinator(
             return
         }
 
-        command.preset?.let { presetKey ->
-            val preset = StreamControlOptions.presetForKey(presetKey)
-            if (preset != null) {
-                applyStreamPreset(preset)
-                return
-            }
-        }
-
         val shouldStartStreaming = command.streaming == true && !isStreaming()
         val effects = WebControlApplyEffects()
 
         val streamSelection = WebStreamControlSelections.resolve(
             command = command,
-            currentPreviewAdjustment = getPreviewAdjustment(),
             currentMjpegPipeline = getMjpegPipeline(),
             currentMjpegFullSize = getMjpegFullSize()
         )
-        if (streamSelection.previewChanged) {
-            setPreviewAdjustment(streamSelection.previewAdjustment)
-            applyPreviewAdjustment()
-        }
         if (streamSelection.requiresRestart) {
             setMjpegPipeline(streamSelection.mjpegPipeline)
             setMjpegFullSize(streamSelection.mjpegFullSize)
             effects.requiresRestart = true
         }
+
         command.videoOverlayEnabled?.let { enabled ->
             if (enabled != getVideoOverlayEnabled()) {
                 setVideoOverlayEnabled(enabled)
+            }
+        }
+        command.videoOverlayTheme?.let(VideoOverlayTheme::fromKey)?.let { theme ->
+            if (theme != getVideoOverlayTheme()) {
+                setVideoOverlayTheme(theme)
             }
         }
         command.videoOverlaySize?.let { size ->
@@ -79,14 +73,12 @@ class WebControlCoordinator(
             effects.cameraChanged = true
         }
 
-        val option = selectedOption() ?: return
-        val capabilities = resolveCapabilities(option)
-        setCurrentCapabilities(capabilities)
-
-        if (command.applyRecommended) {
-            applyRecommendedSettings()
+        val option = selectedOption() ?: run {
+            updateParameterSummary()
             return
         }
+        val capabilities = resolveCapabilities(option)
+        setCurrentCapabilities(capabilities)
 
         if (applyWebResolutionSelection(command, capabilities)) {
             effects.requiresRestart = true
@@ -101,7 +93,7 @@ class WebControlCoordinator(
         }
 
         refreshControls(false)
-        if (effects.requiresRestart && isStreaming()) {
+        if (effects.requiresRestart && !shouldStartStreaming) {
             restartStreaming("Updated from dashboard")
         } else if (shouldStartStreaming && !isStreaming()) {
             startStreaming()

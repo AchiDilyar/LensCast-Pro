@@ -6,10 +6,12 @@ import java.io.File
 import java.io.OutputStream
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -22,7 +24,10 @@ class WebMediaStreamBroker(
 ) {
     private data class H264Client(
         val socket: Socket,
-        val output: BufferedOutputStream
+        val output: BufferedOutputStream,
+        val queue: ArrayBlockingQueue<H264AccessUnit> = ArrayBlockingQueue(H264_CLIENT_QUEUE_CAPACITY),
+        val awaitingKeyFrame: AtomicBoolean = AtomicBoolean(false),
+        val closed: AtomicBoolean = AtomicBoolean(false)
     )
 
     private data class AudioClient(
@@ -144,7 +149,11 @@ class WebMediaStreamBroker(
     fun closeActiveStreamClientsAndFrames() {
         mjpegClients.forEach { socket -> runCatching { socket.close() } }
         mjpegClients.clear()
-        h264Clients.forEach { client -> runCatching { client.socket.close() } }
+        h264Clients.forEach { client ->
+            client.closed.set(true)
+            client.queue.clear()
+            runCatching { client.socket.close() }
+        }
         h264Clients.clear()
         lastMjpegClientDisconnectedAtElapsedMs = SystemClock.elapsedRealtime()
         mjpegClientCountChanged()
@@ -172,7 +181,14 @@ class WebMediaStreamBroker(
 
     fun removeSocket(socket: Socket) {
         val removedMjpeg = mjpegClients.remove(socket)
-        val removedH264 = h264Clients.removeAll { it.socket == socket }
+        var removedH264 = false
+        h264Clients.forEach { client ->
+            if (client.socket == socket && h264Clients.remove(client)) {
+                client.closed.set(true)
+                client.queue.clear()
+                removedH264 = true
+            }
+        }
         audioClients.removeAll { it.socket == socket }
         if (removedMjpeg) {
             lastMjpegClientDisconnectedAtElapsedMs = SystemClock.elapsedRealtime()
@@ -213,22 +229,32 @@ class WebMediaStreamBroker(
             return
         }
 
-        val payload = accessUnit.bytes
         h264Clients.forEach { client ->
-            try {
-                val startedAtMs = SystemClock.elapsedRealtime()
-                client.output.write(payload)
-                client.output.flush()
-                val writeMs = SystemClock.elapsedRealtime() - startedAtMs
-                lastH264SocketWriteMs = writeMs
-                if (writeMs > maxH264SocketWriteMs) {
-                    maxH264SocketWriteMs = writeMs
-                }
-                h264AccessUnitsSent.incrementAndGet()
-                h264BytesSent.addAndGet(payload.size.toLong())
-            } catch (_: Exception) {
-                h264WriteFailures.incrementAndGet()
-                removeH264Client(client)
+            if (client.closed.get()) return@forEach
+            enqueueH264ForClient(client, accessUnit)
+        }
+    }
+
+    private fun enqueueH264ForClient(client: H264Client, accessUnit: H264AccessUnit) {
+        if (accessUnit.isCodecConfig) {
+            if (!client.queue.offer(accessUnit)) {
+                client.queue.poll()
+                client.queue.offer(accessUnit)
+            }
+            return
+        }
+        if (client.awaitingKeyFrame.get()) {
+            if (!accessUnit.isKeyFrame) {
+                return
+            }
+            client.awaitingKeyFrame.set(false)
+        }
+        if (!client.queue.offer(accessUnit)) {
+            client.queue.clear()
+            if (accessUnit.isKeyFrame) {
+                client.queue.offer(accessUnit)
+            } else {
+                client.awaitingKeyFrame.set(true)
             }
         }
     }
@@ -296,7 +322,7 @@ class WebMediaStreamBroker(
         mjpegClientCountChanged()
         val output = socket.getOutputStream()
         val boundary = "frame"
-        val writer = BufferedOutputStream(output)
+        val writer = BufferedOutputStream(output, STREAM_WRITE_BUFFER_BYTES)
         writer.write(WebMediaHeaders.mjpegStream(boundary).toByteArray(StandardCharsets.UTF_8))
         writer.flush()
 
@@ -334,7 +360,7 @@ class WebMediaStreamBroker(
             WebHttpResponses.writeServiceUnavailable(socket.getOutputStream(), "H.264 encoder is not available for the current stream.")
             return
         }
-        val output = BufferedOutputStream(socket.getOutputStream())
+        val output = BufferedOutputStream(socket.getOutputStream(), STREAM_WRITE_BUFFER_BYTES)
         output.write(WebMediaHeaders.h264Stream().toByteArray(StandardCharsets.UTF_8))
         latestCodecConfig?.let { output.write(it) }
         output.flush()
@@ -343,14 +369,30 @@ class WebMediaStreamBroker(
         h264Clients += client
         h264ClientCountChanged()
 
-        while (runningProvider() && !socket.isClosed) {
-            try {
-                Thread.sleep(250)
-            } catch (_: InterruptedException) {
-                break
+        try {
+            while (runningProvider() && !socket.isClosed && !client.closed.get()) {
+                val unit = try {
+                    client.queue.poll(250, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    break
+                } ?: continue
+                val payload = unit.bytes
+                val startedAtMs = SystemClock.elapsedRealtime()
+                client.output.write(payload)
+                client.output.flush()
+                val writeMs = SystemClock.elapsedRealtime() - startedAtMs
+                lastH264SocketWriteMs = writeMs
+                if (writeMs > maxH264SocketWriteMs) {
+                    maxH264SocketWriteMs = writeMs
+                }
+                h264AccessUnitsSent.incrementAndGet()
+                h264BytesSent.addAndGet(payload.size.toLong())
             }
+        } catch (_: Exception) {
+            h264WriteFailures.incrementAndGet()
+        } finally {
+            removeH264Client(client)
         }
-        removeSocket(socket)
     }
 
     fun writeAudio(socket: Socket, audioRequestHandler: (Boolean) -> Boolean, waitForReady: Boolean) {
@@ -552,6 +594,8 @@ class WebMediaStreamBroker(
     }
 
     private fun removeH264Client(client: H264Client) {
+        client.closed.set(true)
+        client.queue.clear()
         val removed = h264Clients.remove(client)
         runCatching { client.socket.close() }
         if (removed) {
@@ -620,6 +664,8 @@ class WebMediaStreamBroker(
         const val SNAPSHOT_FRAME_WAIT_MS = 1_500L
         const val MAX_FROZEN_SNAPSHOTS = 64
         const val MAX_FROZEN_SNAPSHOT_TOTAL_BYTES = 96L * 1024L * 1024L
+        const val STREAM_WRITE_BUFFER_BYTES = 64 * 1024
+        const val H264_CLIENT_QUEUE_CAPACITY = 32
         const val SNAPSHOT_DIRECTORY_NAME = "snapshots"
         val SNAPSHOT_ID_PATTERN = Regex("^\\d{13}-\\d+$")
         val SNAPSHOT_FILE_PATTERN = Regex("^\\d{13}-\\d+\\.jpg$")

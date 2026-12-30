@@ -238,8 +238,8 @@ class CameraLensRepository(private val cameraManager: CameraManager) {
             .orEmpty()
         val highSpeedVideoFpsRanges = highSpeedVideoFpsRanges(streamMap)
         // Regular sessions configure both preview and ImageReader. A slower stream can
-        // limit the session even if AE advertises a 60 fps target on this camera.
-        val regular60Sizes = if (streamMap != null && fpsRanges.any { it.upper == 60 }) {
+        // limit the session even if AE advertises a 60 or 120 fps target on this camera.
+        val regular60Sizes = if (streamMap != null && fpsRanges.any { it.upper >= 60 }) {
             commonSizes.filterTo(mutableSetOf()) { size ->
                 val previewNs = runCatching {
                     streamMap.getOutputMinFrameDuration(SurfaceTexture::class.java, size)
@@ -248,6 +248,19 @@ class CameraLensRepository(private val cameraManager: CameraManager) {
                     streamMap.getOutputMinFrameDuration(ImageFormat.YUV_420_888, size)
                 }.getOrDefault(0L)
                 FrameRatePolicy.permits60(maxOf(previewNs, yuvNs))
+            }
+        } else {
+            emptySet()
+        }
+        val regular120Sizes = if (streamMap != null && fpsRanges.any { it.upper >= 120 }) {
+            commonSizes.filterTo(mutableSetOf()) { size ->
+                val previewNs = runCatching {
+                    streamMap.getOutputMinFrameDuration(SurfaceTexture::class.java, size)
+                }.getOrDefault(0L)
+                val yuvNs = runCatching {
+                    streamMap.getOutputMinFrameDuration(ImageFormat.YUV_420_888, size)
+                }.getOrDefault(0L)
+                FrameRatePolicy.permits120(maxOf(previewNs, yuvNs))
             }
         } else {
             emptySet()
@@ -295,6 +308,7 @@ class CameraLensRepository(private val cameraManager: CameraManager) {
             zoomRatioRange = zoomRatioRange,
             fpsRanges = fpsRanges,
             regular60Sizes = regular60Sizes,
+            regular120Sizes = regular120Sizes,
             hasConstrainedHighSpeedVideo = option.isLogicalSelection && !option.isFrontFacing &&
                 CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO in requestCapabilities,
             highSpeedVideoFpsRanges = highSpeedVideoFpsRanges,
@@ -310,15 +324,28 @@ class CameraLensRepository(private val cameraManager: CameraManager) {
     }
 
     fun listSelectableSizes(capabilities: CameraCapabilities): List<Size> {
-        val sizes = capabilities.outputSizes.distinct().sortedByDescending { it.width.toLong() * it.height.toLong() }
+        val sizes = capabilities.outputSizes
+            .distinct()
+            .sortedByDescending { it.width.toLong() * it.height.toLong() }
         if (sizes.isEmpty()) return listOf(Size(1280, 720))
 
         val result = linkedSetOf<Size>()
-        findExactSize(sizes, 3840, 2160)?.let(result::add) ?: sizes.firstOrNull()?.let(result::add)
-        findExactSize(sizes, 1920, 1080)?.let(result::add) ?: firstAtOrBelowArea(sizes, 2_073_600)?.let(result::add)
-        findExactSize(sizes, 1280, 720)?.let(result::add) ?: firstAtOrBelowArea(sizes, 921_600)?.let(result::add)
-        findExactSize(sizes, 854, 480)?.let(result::add) ?: firstAtOrBelowArea(sizes, 409_920)?.let(result::add)
-        result += sizes.last()
+        findExactSize(sizes, 3840, 2160)?.let(result::add)
+        findExactSize(sizes, 1920, 1080)?.let(result::add)
+        findExactSize(sizes, 1280, 720)?.let(result::add)
+
+        if (result.isEmpty()) {
+            val hd16x9 = sizes.filter { size ->
+                size.width.toLong() * size.height.toLong() >= 1_280L * 720L &&
+                    abs((size.width.toFloat() / size.height.toFloat()) - (16f / 9f)) < 0.05f
+            }
+            val fallbackPool = hd16x9.ifEmpty {
+                sizes.filter { it.width.toLong() * it.height.toLong() >= 1_280L * 720L }
+            }.ifEmpty { sizes }
+            fallbackPool.firstOrNull()?.let(result::add)
+            firstAtOrBelowArea(fallbackPool, 2_073_600)?.let(result::add)
+            firstAtOrBelowArea(fallbackPool, 921_600)?.let(result::add)
+        }
 
         return result.sortedByDescending { it.width.toLong() * it.height.toLong() }
     }
@@ -337,6 +364,39 @@ class CameraLensRepository(private val cameraManager: CameraManager) {
             ?: selectable.firstOrNull { it.width == 1280 && it.height == 720 }
             ?: selectable.firstOrNull()
             ?: Size(1280, 720)
+    }
+
+    fun choosePreviewSize(capabilities: CameraCapabilities, outputSize: Size): Size {
+        val outputArea = outputSize.width.toLong() * outputSize.height.toLong()
+        if (outputArea <= 1_280L * 720L) {
+            return outputSize
+        }
+
+        val maxArea = minOf(outputArea, 1_280L * 720L)
+        val outputRatio = outputSize.width.toFloat() / outputSize.height.toFloat()
+        val sizes = capabilities.outputSizes.distinct()
+
+        findExactSize(sizes, 1280, 720)?.let { exact720 ->
+            if (abs((exact720.width.toFloat() / exact720.height.toFloat()) - outputRatio) < 0.05f) {
+                return exact720
+            }
+        }
+
+        val sameAspectCandidate = sizes
+            .filter { size ->
+                val area = size.width.toLong() * size.height.toLong()
+                area <= maxArea &&
+                    abs((size.width.toFloat() / size.height.toFloat()) - outputRatio) < 0.03f
+            }
+            .maxByOrNull { it.width.toLong() * it.height.toLong() }
+        if (sameAspectCandidate != null) {
+            return sameAspectCandidate
+        }
+
+        return sizes
+            .filter { size -> size.width.toLong() * size.height.toLong() <= maxArea }
+            .maxByOrNull { it.width.toLong() * it.height.toLong() }
+            ?: outputSize
     }
 
     fun chooseMjpegSize(capabilities: CameraCapabilities, preferredSize: Size): Size {
@@ -365,21 +425,30 @@ class CameraLensRepository(private val cameraManager: CameraManager) {
             ?: preferredSize
     }
 
-    fun listTargetFpsOptions(
+    fun supportedFixedFpsTiers(
         capabilities: CameraCapabilities,
         size: Size = chooseRecommendedSize(capabilities)
     ): List<Int> {
         val supports60 = size in capabilities.regular60Sizes ||
             supportsHighSpeedVideoFps(capabilities, size, 60)
-        return FrameRatePolicy.options(capabilities.fpsRanges.map { it.upper }, supports60)
+        val supports120 = size in capabilities.regular120Sizes ||
+            supportsHighSpeedVideoFps(capabilities, size, 120)
+        return FrameRatePolicy.supportedFixedTiers(
+            upperBounds = capabilities.fpsRanges.map { it.upper },
+            supports60 = supports60,
+            supports120 = supports120
+        )
     }
 
+    fun listTargetFpsOptions(
+        capabilities: CameraCapabilities,
+        size: Size = chooseRecommendedSize(capabilities)
+    ): List<Int> = supportedFixedFpsTiers(capabilities, size)
+
     fun chooseRecommendedFps(capabilities: CameraCapabilities): Int {
-        val options = listTargetFpsOptions(capabilities)
+        val options = supportedFixedFpsTiers(capabilities)
         return when {
             30 in options -> 30
-            20 in options -> 20
-            15 in options -> 15
             else -> options.first()
         }
     }
@@ -399,11 +468,11 @@ class CameraLensRepository(private val cameraManager: CameraManager) {
         size: Size,
         targetFps: Int
     ): Range<Int>? {
-        if (!capabilities.hasConstrainedHighSpeedVideo) {
+        if (!capabilities.hasConstrainedHighSpeedVideo || (targetFps != 60 && targetFps != 120)) {
             return null
         }
-        // A 30..120 high-speed range isn't a 60 fps mode. Two surfaces (preview
-        // and encoder) require a fixed range for createHighSpeedRequestList.
+        // Two surfaces (preview and encoder) require a fixed [fps, fps] range for
+        // createHighSpeedRequestList, supporting both 60 fps and 120 fps modes.
         return capabilities.highSpeedVideoFpsRanges[size].orEmpty().firstOrNull {
             it.lower == targetFps && it.upper == targetFps
         }

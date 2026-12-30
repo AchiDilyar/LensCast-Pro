@@ -14,6 +14,7 @@ import android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
@@ -38,6 +39,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
+import kotlin.math.pow
 
 class CameraStreamer(
     private val cameraManager: CameraManager,
@@ -53,8 +55,15 @@ class CameraStreamer(
     private var imageReader: ImageReader? = null
     private var backgroundThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
+    private var imageReaderThread: HandlerThread? = null
+    private var imageReaderHandler: Handler? = null
     private var sessionExecutor: ExecutorService? = null
     private var encodeExecutor: ExecutorService? = null
+    private var nv21CaptureBuffer: ByteArray = ByteArray(0)
+    private var nv21RotateBuffer: ByteArray = ByteArray(0)
+    private var uRowScratch: ByteArray = ByteArray(0)
+    private var vRowScratch: ByteArray = ByteArray(0)
+    private val jpegOutputBuffer = ByteArrayOutputStream(192 * 1024)
     private var currentRequestBuilder: CaptureRequest.Builder? = null
     private var currentConfig: CameraStreamConfig? = null
     private var currentCharacteristics: CameraCharacteristics? = null
@@ -80,9 +89,12 @@ class CameraStreamer(
     private var activeReaderSurface: Surface? = null
     private var activeEncoderSurface: Surface? = null
     private val streamGeneration = AtomicLong(0L)
-    private val overlayTimeFormat = SimpleDateFormat("MM/dd/yy HH:mm:ss", Locale.US)
-    private val overlayRenderer = PixelFontOverlayRenderer()
-    private val nv21OverlayRenderer = Nv21PixelOverlayRenderer()
+    private val overlayTimeFormat = SimpleDateFormat("yyyy/MM/dd HH:mm:ss", Locale.US)
+    private val overlayRenderer = ModernVideoOverlayRenderer()
+    private var activeAfRegions: Array<MeteringRectangle>? = null
+    private var activeAeRegions: Array<MeteringRectangle>? = null
+    private var tapToFocusActive: Boolean = false
+    private val focusResetRunnable = Runnable { resetTapToFocusToContinuous() }
 
     fun start(config: CameraStreamConfig, textureView: SurfaceTexture) {
         stop()
@@ -100,7 +112,7 @@ class CameraStreamer(
             highSpeedActive = false
         )
         encodeExecutor = Executors.newSingleThreadExecutor()
-        if (!config.option.isFrontFacing && config.h264Enabled) {
+        if (config.h264Enabled) {
             try {
                 startVideoEncoder(config)
             } catch (error: Exception) {
@@ -108,14 +120,12 @@ class CameraStreamer(
                 currentConfig = config.copy(h264Enabled = false, highSpeedVideoEnabled = false)
                 onStatus("H.264 unavailable: ${error.message}. Continuing with MJPEG")
             }
-        } else if (config.h264Enabled) {
-            onStatus("H.264 unavailable for front camera")
         } else {
             onStatus("Opening MJPEG-only stream")
         }
 
-        val previewWidth = config.outputSize.width
-        val previewHeight = config.outputSize.height
+        val previewWidth = config.previewSize.width
+        val previewHeight = config.previewSize.height
         textureView.setDefaultBufferSize(previewWidth, previewHeight)
         val previewSurface = Surface(textureView)
 
@@ -127,7 +137,7 @@ class CameraStreamer(
             config.mjpegSize.width,
             config.mjpegSize.height,
             imageFormat,
-            2
+            3
         ).apply {
             setOnImageAvailableListener({ reader ->
                 val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
@@ -143,7 +153,9 @@ class CameraStreamer(
                 }
                 val frameIntervalMs = max(1, 1000 / max(1, activeConfig.targetFps))
                 val nowMs = SystemClock.elapsedRealtime()
-                if (activeConfig.targetFps < 30 && nowMs < nextFrameDeadlineMs) {
+                val aeUpper = activeConfig.targetFpsRange?.upper
+                val shouldSoftwareGate = aeUpper != null && aeUpper > activeConfig.targetFps
+                if (shouldSoftwareGate && nowMs < nextFrameDeadlineMs - 2L) {
                     sourceFramesDroppedByFpsGate += 1
                     image.close()
                     return@setOnImageAvailableListener
@@ -195,12 +207,16 @@ class CameraStreamer(
                         } else {
                             overlayStatus
                         }
-                        val transformResult = applyOutputTransformIfNeeded(
-                            sourceJpeg = jpeg.bytes,
-                            rotationDegrees = rotationRemainingAfterEncode,
-                            jpegQuality = activeConfig.jpegQuality,
-                            overlayStatus = overlayPendingStatus
-                        )
+                        val transformResult = if (rotationRemainingAfterEncode == 0 && !overlayPendingStatus.enabled) {
+                            OutputTransformResult(jpeg.bytes, 0L, 0L)
+                        } else {
+                            applyOutputTransformIfNeeded(
+                                sourceJpeg = jpeg.bytes,
+                                rotationDegrees = rotationRemainingAfterEncode,
+                                jpegQuality = activeConfig.jpegQuality,
+                                overlayStatus = overlayPendingStatus
+                            )
+                        }
                         val frameWidth = if (outputRotationDegrees == 90 || outputRotationDegrees == 270) {
                             copiedFrame.height
                         } else {
@@ -219,7 +235,7 @@ class CameraStreamer(
                             width = frameWidth,
                             height = frameHeight,
                             outputRotationDegrees = outputRotationDegrees,
-                            jpegQuality = activeConfig.jpegQuality.coerceIn(25, 92),
+                            jpegQuality = activeConfig.jpegQuality.coerceIn(30, 98),
                             targetFps = activeConfig.targetFps,
                             capturedAtElapsedMs = nowMs,
                             generatedAtElapsedMs = generatedAtMs,
@@ -241,10 +257,10 @@ class CameraStreamer(
                         encodeInFlight.set(false)
                     }
                 }
-            }, backgroundHandler)
+            }, imageReaderHandler)
         }
 
-        onStatus("Opening ${config.option.label} at ${previewWidth}x${previewHeight} (${activeMjpegPipeline.label})")
+        onStatus("Opening ${config.option.label} at ${config.outputSize.width}x${config.outputSize.height} (preview ${previewWidth}x${previewHeight}, ${activeMjpegPipeline.label})")
         try {
             cameraManager.openCamera(
                 config.option.logicalCameraId,
@@ -279,9 +295,14 @@ class CameraStreamer(
 
     fun stop() {
         streamGeneration.incrementAndGet()
+        backgroundHandler?.removeCallbacks(focusResetRunnable)
+        activeAfRegions = null
+        activeAeRegions = null
+        tapToFocusActive = false
         runCatching { captureSession?.stopRepeating() }
         runCatching { captureSession?.close() }
         runCatching { cameraDevice?.close() }
+        runCatching { imageReader?.setOnImageAvailableListener(null, null) }
         runCatching { imageReader?.close() }
         runCatching { sessionExecutor?.shutdownNow() }
         runCatching { encodeExecutor?.shutdownNow() }
@@ -350,17 +371,44 @@ class CameraStreamer(
         torchEnabled: Boolean
     ) {
         val previousQuality = currentConfig?.streamQuality
+        val qualityTier = StreamQualityTier.fromPercent(streamQuality)
         currentConfig = currentConfig?.copy(
-            jpegQuality = streamQuality,
-            streamQuality = streamQuality,
+            jpegQuality = qualityTier.jpegQuality,
+            streamQuality = qualityTier.percent,
             zoomRatio = zoomRatio,
             focusMode = focusMode,
             focusDistance = focusDistance,
             exposureCompensation = exposureCompensation,
             torchEnabled = torchEnabled
         )
-        if (previousQuality != streamQuality) currentConfig?.let(::updateVideoEncoderBitrate)
-        backgroundHandler?.post { rebuildRepeatingRequest() }
+        if (previousQuality != qualityTier.percent) currentConfig?.let(::updateVideoEncoderBitrate)
+        backgroundHandler?.post {
+            if (focusMode == FocusMode.MANUAL) {
+                backgroundHandler?.removeCallbacks(focusResetRunnable)
+                tapToFocusActive = false
+                activeAfRegions = null
+            }
+            rebuildRepeatingRequest()
+        }
+    }
+
+    fun triggerTapToFocus(
+        normalizedX: Float,
+        normalizedY: Float,
+        sensorOrientation: Int,
+        isFrontFacing: Boolean,
+        displayRotation: Int
+    ) {
+        val handler = backgroundHandler ?: return
+        handler.post {
+            performTapToFocus(
+                normalizedX = normalizedX,
+                normalizedY = normalizedY,
+                sensorOrientation = sensorOrientation,
+                isFrontFacing = isFrontFacing,
+                displayRotation = displayRotation
+            )
+        }
     }
 
     fun onMjpegDemandStateChanged() {
@@ -656,19 +704,12 @@ class CameraStreamer(
             val readerSurface = activeReaderSurface
             val encoderSurface = activeEncoderSurface
             val includeReaderSurface = readerSurface != null && mjpegConsumerActive()
-            currentRequestBuilder = cameraDeviceForRequest(capturedCamera)?.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)?.apply {
-                addTarget(previewSurface)
-                if (includeReaderSurface) {
-                    val activeReaderSurface = readerSurface ?: return false
-                    addTarget(activeReaderSurface)
-                }
-                if (encoderSurface != null) {
-                    addTarget(encoderSurface)
-                }
-                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
-                set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-            } ?: return false
+            currentRequestBuilder = createRegularRequestBuilder(
+                camera = cameraDeviceForRequest(capturedCamera),
+                previewSurface = previewSurface,
+                readerSurface = if (includeReaderSurface) readerSurface else null,
+                encoderSurface = encoderSurface
+            ) ?: return false
             currentRequestTemplate = "TEMPLATE_PREVIEW"
             currentTargetSurfaces = listOfNotNull(
                 "preview",
@@ -730,6 +771,163 @@ class CameraStreamer(
         }.onFailure {
             onStatus("Failed to update request: ${it.javaClass.simpleName}")
         }.isSuccess
+    }
+
+    private fun createRegularRequestBuilder(
+        camera: CameraDevice?,
+        previewSurface: Surface,
+        readerSurface: Surface?,
+        encoderSurface: Surface?
+    ): CaptureRequest.Builder? {
+        return camera?.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)?.apply {
+            addTarget(previewSurface)
+            if (readerSurface != null) {
+                addTarget(readerSurface)
+            }
+            if (encoderSurface != null) {
+                addTarget(encoderSurface)
+            }
+            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+            set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+        }
+    }
+
+    private fun performTapToFocus(
+        normalizedX: Float,
+        normalizedY: Float,
+        sensorOrientation: Int,
+        isFrontFacing: Boolean,
+        displayRotation: Int
+    ) {
+        val session = captureSession ?: return
+        val config = currentConfig ?: return
+        val characteristics = currentCharacteristics ?: return
+        val camera = cameraDevice ?: return
+        val activeArray = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+        if (activeArray.width() <= 0 || activeArray.height() <= 0) return
+
+        val maxAfRegions = characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
+        val maxAeRegions = characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
+        if (maxAfRegions <= 0 && maxAeRegions <= 0) return
+
+        val zoom = (config.zoomRatio ?: 1f).coerceAtLeast(1f)
+        val visibleRect = if (zoom > 1f) {
+            val cropW = (activeArray.width() / zoom).toInt().coerceAtLeast(1)
+            val cropH = (activeArray.height() / zoom).toInt().coerceAtLeast(1)
+            val left = activeArray.left + (activeArray.width() - cropW) / 2
+            val top = activeArray.top + (activeArray.height() - cropH) / 2
+            Rect(left, top, left + cropW, top + cropH)
+        } else {
+            Rect(activeArray)
+        }
+
+        val displayDegrees = when (displayRotation) {
+            Surface.ROTATION_0 -> 0
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> ((displayRotation % 360) + 360) % 360
+        }
+        val clampedX = normalizedX.coerceIn(0f, 1f)
+        val clampedY = normalizedY.coerceIn(0f, 1f)
+        val unmirroredX = if (isFrontFacing) 1f - clampedX else clampedX
+        val unmirroredY = clampedY
+        val relativeRotation = if (isFrontFacing) {
+            (sensorOrientation + displayDegrees) % 360
+        } else {
+            (sensorOrientation - displayDegrees + 360) % 360
+        }
+        val (sensorNormX, sensorNormY) = when (relativeRotation) {
+            90 -> unmirroredY to (1f - unmirroredX)
+            180 -> (1f - unmirroredX) to (1f - unmirroredY)
+            270 -> (1f - unmirroredY) to unmirroredX
+            else -> unmirroredX to unmirroredY
+        }
+
+        val centerX = visibleRect.left + (sensorNormX * visibleRect.width()).toInt()
+        val centerY = visibleRect.top + (sensorNormY * visibleRect.height()).toInt()
+        val halfW = (visibleRect.width() * 0.06f).toInt().coerceAtLeast(1)
+        val halfH = (visibleRect.height() * 0.06f).toInt().coerceAtLeast(1)
+        val left = (centerX - halfW).coerceIn(visibleRect.left, (visibleRect.right - 1).coerceAtLeast(visibleRect.left))
+        val top = (centerY - halfH).coerceIn(visibleRect.top, (visibleRect.bottom - 1).coerceAtLeast(visibleRect.top))
+        val right = (centerX + halfW).coerceIn((left + 1).coerceAtMost(visibleRect.right), visibleRect.right)
+        val bottom = (centerY + halfH).coerceIn((top + 1).coerceAtMost(visibleRect.bottom), visibleRect.bottom)
+        val meteringRect = MeteringRectangle(
+            Rect(left, top, right, bottom),
+            MeteringRectangle.METERING_WEIGHT_MAX
+        )
+
+        backgroundHandler?.removeCallbacks(focusResetRunnable)
+        val availableAfModes = characteristics
+            .get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+            ?.toList()
+            .orEmpty()
+        val canAfAuto = config.focusMode == FocusMode.AUTO &&
+            maxAfRegions > 0 &&
+            CaptureRequest.CONTROL_AF_MODE_AUTO in availableAfModes
+
+        activeAfRegions = if (maxAfRegions > 0 && config.focusMode == FocusMode.AUTO) {
+            arrayOf(meteringRect)
+        } else {
+            null
+        }
+        activeAeRegions = if (maxAeRegions > 0) {
+            arrayOf(meteringRect)
+        } else {
+            null
+        }
+        tapToFocusActive = canAfAuto
+
+        if (canAfAuto) {
+            if (highSpeedSessionActive) {
+                val highSpeedSession = session as? CameraConstrainedHighSpeedCaptureSession
+                val hsBuilder = currentRequestBuilder
+                if (highSpeedSession != null && hsBuilder != null) {
+                    applyControls(hsBuilder, config, characteristics)
+                    hsBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+                    activeAfRegions?.let { hsBuilder.set(CaptureRequest.CONTROL_AF_REGIONS, it) }
+                    activeAeRegions?.let { hsBuilder.set(CaptureRequest.CONTROL_AE_REGIONS, it) }
+                    hsBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+                    runCatching {
+                        val burst = highSpeedSession.createHighSpeedRequestList(hsBuilder.build())
+                        highSpeedSession.captureBurst(burst, null, backgroundHandler)
+                    }
+                }
+            } else {
+                val previewSurface = activePreviewSurface
+                if (previewSurface != null) {
+                    val includeReader = activeReaderSurface != null && mjpegConsumerActive()
+                    val triggerBuilder = createRegularRequestBuilder(
+                        camera = camera,
+                        previewSurface = previewSurface,
+                        readerSurface = if (includeReader) activeReaderSurface else null,
+                        encoderSurface = activeEncoderSurface
+                    )
+                    if (triggerBuilder != null) {
+                        applyControls(triggerBuilder, config, characteristics)
+                        triggerBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+                        activeAfRegions?.let { triggerBuilder.set(CaptureRequest.CONTROL_AF_REGIONS, it) }
+                        activeAeRegions?.let { triggerBuilder.set(CaptureRequest.CONTROL_AE_REGIONS, it) }
+                        triggerBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+                        runCatching { session.capture(triggerBuilder.build(), null, backgroundHandler) }
+                    }
+                }
+            }
+        }
+
+        rebuildRepeatingRequest()
+        backgroundHandler?.postDelayed(focusResetRunnable, TAP_TO_FOCUS_RESET_DELAY_MS)
+    }
+
+    private fun resetTapToFocusToContinuous() {
+        if (!tapToFocusActive && activeAfRegions == null && activeAeRegions == null) return
+        tapToFocusActive = false
+        activeAfRegions = null
+        activeAeRegions = null
+        if (captureSession != null && currentConfig != null) {
+            rebuildRepeatingRequest()
+        }
     }
 
     private fun cameraDeviceForRequest(explicit: CameraDevice?): CameraDevice? {
@@ -815,7 +1013,7 @@ class CameraStreamer(
     ) {
         effectiveTargetFpsRange(config, highSpeedSessionActive)
             ?.let { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
-        builder.set(CaptureRequest.JPEG_QUALITY, config.jpegQuality.coerceIn(25, 92).toByte())
+        builder.set(CaptureRequest.JPEG_QUALITY, config.jpegQuality.coerceIn(30, 98).toByte())
         applyVideoStabilization(builder, characteristics)
         applyZoom(builder, config.zoomRatio, characteristics)
         applyExposure(builder, config.exposureCompensation, characteristics)
@@ -831,10 +1029,43 @@ class CameraStreamer(
             ?.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
             ?.toList()
             .orEmpty()
-        if (CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF in modes) {
+        if (highSpeedSessionActive) {
+            if (CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF in modes) {
+                builder.set(
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+                )
+            }
+            return
+        }
+
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION in modes
+        ) {
             builder.set(
                 CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION
+            )
+            return
+        }
+
+        if (CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON in modes) {
+            builder.set(
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+            )
+            return
+        }
+
+        val oisModes = characteristics
+            ?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+            ?.toList()
+            .orEmpty()
+        if (CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON in oisModes) {
+            builder.set(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
             )
         }
     }
@@ -869,6 +1100,15 @@ class CameraStreamer(
                 exposureCompensation.coerceIn(exposureRange.lower, exposureRange.upper)
             )
         }
+        val maxAeRegions = characteristics?.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
+        if (maxAeRegions > 0) {
+            val aeRegions = activeAeRegions
+            if (aeRegions != null) {
+                builder.set(CaptureRequest.CONTROL_AE_REGIONS, aeRegions)
+            } else if (highSpeedSessionActive) {
+                builder.set(CaptureRequest.CONTROL_AE_REGIONS, EMPTY_METERING_REGIONS)
+            }
+        }
     }
 
     private fun applyFocus(
@@ -880,16 +1120,29 @@ class CameraStreamer(
             ?.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
             ?.toList()
             .orEmpty()
+        val maxAfRegions = characteristics?.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
 
         when (config.focusMode) {
             FocusMode.AUTO -> {
-                val afMode = when {
-                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO in availableModes -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE in availableModes -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-                    CaptureRequest.CONTROL_AF_MODE_AUTO in availableModes -> CaptureRequest.CONTROL_AF_MODE_AUTO
-                    else -> CaptureRequest.CONTROL_AF_MODE_OFF
+                val afMode = if (tapToFocusActive && CaptureRequest.CONTROL_AF_MODE_AUTO in availableModes) {
+                    CaptureRequest.CONTROL_AF_MODE_AUTO
+                } else {
+                    when {
+                        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO in availableModes -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE in availableModes -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                        CaptureRequest.CONTROL_AF_MODE_AUTO in availableModes -> CaptureRequest.CONTROL_AF_MODE_AUTO
+                        else -> CaptureRequest.CONTROL_AF_MODE_OFF
+                    }
                 }
                 builder.set(CaptureRequest.CONTROL_AF_MODE, afMode)
+                if (maxAfRegions > 0) {
+                    val afRegions = activeAfRegions
+                    if (afRegions != null) {
+                        builder.set(CaptureRequest.CONTROL_AF_REGIONS, afRegions)
+                    } else if (highSpeedSessionActive) {
+                        builder.set(CaptureRequest.CONTROL_AF_REGIONS, EMPTY_METERING_REGIONS)
+                    }
+                }
                 builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
             }
 
@@ -1013,6 +1266,7 @@ class CameraStreamer(
         return when (mode) {
             CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF -> "OFF"
             CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON -> "ON"
+            2 -> "PREVIEW_STABILIZATION"
             else -> "UNKNOWN_$mode"
         }
     }
@@ -1022,9 +1276,17 @@ class CameraStreamer(
             thread.start()
             backgroundHandler = Handler(thread.looper)
         }
+        imageReaderThread = HandlerThread("MjpegImageReader").also { thread ->
+            thread.start()
+            imageReaderHandler = Handler(thread.looper)
+        }
     }
 
     private fun stopThread() {
+        imageReaderThread?.quitSafely()
+        imageReaderThread?.join()
+        imageReaderThread = null
+        imageReaderHandler = null
         backgroundThread?.quitSafely()
         backgroundThread?.join()
         backgroundThread = null
@@ -1108,24 +1370,48 @@ class CameraStreamer(
         overlayStatus: VideoOverlayStatus
     ): JpegEncodeResult {
         val normalizedOutputRotation = normalizeOutputRotationDegrees(outputRotationDegrees)
-        val rotationAppliedBeforeEncode = if (normalizedOutputRotation == 180) {
-            rotateNv21By180InPlace(nv21, width, height)
-            180
-        } else {
-            0
+        val activeNv21: ByteArray
+        val encodedWidth: Int
+        val encodedHeight: Int
+        when (normalizedOutputRotation) {
+            90 -> {
+                val dst = obtainNv21RotateBuffer(nv21.size)
+                rotateNv21By90(nv21, dst, width, height)
+                activeNv21 = dst
+                encodedWidth = height
+                encodedHeight = width
+            }
+            180 -> {
+                rotateNv21By180InPlace(nv21, width, height)
+                activeNv21 = nv21
+                encodedWidth = width
+                encodedHeight = height
+            }
+            270 -> {
+                val dst = obtainNv21RotateBuffer(nv21.size)
+                rotateNv21By270(nv21, dst, width, height)
+                activeNv21 = dst
+                encodedWidth = height
+                encodedHeight = width
+            }
+            else -> {
+                activeNv21 = nv21
+                encodedWidth = width
+                encodedHeight = height
+            }
         }
         var overlayAppliedBeforeEncode = false
         var overlayRenderDurationMs = 0L
-        if (overlayStatus.enabled && (normalizedOutputRotation == 0 || normalizedOutputRotation == 180)) {
+        if (overlayStatus.enabled) {
             val timestamp = synchronized(overlayTimeFormat) {
                 overlayTimeFormat.format(Date())
             }
             val overlayStartedAtMs = SystemClock.elapsedRealtime()
             runCatching {
-                nv21OverlayRenderer.draw(
-                    nv21 = nv21,
-                    width = width,
-                    height = height,
+                overlayRenderer.blendOntoNv21(
+                    nv21 = activeNv21,
+                    width = encodedWidth,
+                    height = encodedHeight,
                     timestamp = timestamp,
                     status = overlayStatus
                 )
@@ -1134,19 +1420,18 @@ class CameraStreamer(
                 overlayRenderDurationMs = SystemClock.elapsedRealtime() - overlayStartedAtMs
             }
         }
-        val yuvImage = YuvImage(nv21, ImageFormat.NV21, width, height, null)
+        val yuvImage = YuvImage(activeNv21, ImageFormat.NV21, encodedWidth, encodedHeight, null)
         val compressStartedAtMs = SystemClock.elapsedRealtime()
-        val jpeg = ByteArrayOutputStream().use { output ->
-            yuvImage.compressToJpeg(
-                Rect(0, 0, width, height),
-                jpegQuality.coerceIn(25, 92),
-                output
-            )
-            output.toByteArray()
-        }
+        jpegOutputBuffer.reset()
+        yuvImage.compressToJpeg(
+            Rect(0, 0, encodedWidth, encodedHeight),
+            jpegQuality.coerceIn(30, 98),
+            jpegOutputBuffer
+        )
+        val jpeg = jpegOutputBuffer.toByteArray()
         return JpegEncodeResult(
             bytes = jpeg,
-            rotationAppliedBeforeEncodeDegrees = rotationAppliedBeforeEncode,
+            rotationAppliedBeforeEncodeDegrees = normalizedOutputRotation,
             yuvToNv21DurationMs = yuvToNv21DurationMs,
             jpegCompressDurationMs = SystemClock.elapsedRealtime() - compressStartedAtMs,
             overlayAppliedBeforeEncode = overlayAppliedBeforeEncode,
@@ -1154,20 +1439,44 @@ class CameraStreamer(
         )
     }
 
+    private fun obtainNv21CaptureBuffer(requiredSize: Int): ByteArray {
+        var buffer = nv21CaptureBuffer
+        if (buffer.size != requiredSize) {
+            buffer = ByteArray(requiredSize)
+            nv21CaptureBuffer = buffer
+        }
+        return buffer
+    }
+
+    private fun obtainNv21RotateBuffer(requiredSize: Int): ByteArray {
+        var buffer = nv21RotateBuffer
+        if (buffer.size != requiredSize) {
+            buffer = ByteArray(requiredSize)
+            nv21RotateBuffer = buffer
+        }
+        return buffer
+    }
+
     private fun yuv420888ToNv21(image: Image): ByteArray {
         val width = image.width
         val height = image.height
         val ySize = width * height
-        val uvSize = width * height / 2
-        val out = ByteArray(ySize + uvSize)
+        val uvSize = ySize shr 1
+        val out = obtainNv21CaptureBuffer(ySize + uvSize)
 
-        val yBuffer = image.planes[0].buffer.duplicate()
-        val uBuffer = image.planes[1].buffer.duplicate()
-        val vBuffer = image.planes[2].buffer.duplicate()
+        val yPlane = image.planes[0]
+        val uPlane = image.planes[1]
+        val vPlane = image.planes[2]
 
-        val yRowStride = image.planes[0].rowStride
-        val uvRowStride = image.planes[1].rowStride
-        val uvPixelStride = image.planes[1].pixelStride
+        val yBuffer = yPlane.buffer.duplicate()
+        val uBuffer = uPlane.buffer.duplicate()
+        val vBuffer = vPlane.buffer.duplicate()
+
+        val yRowStride = yPlane.rowStride
+        val uvRowStride = uPlane.rowStride
+        val vRowStride = vPlane.rowStride
+        val uvPixelStride = uPlane.pixelStride
+        val vPixelStride = vPlane.pixelStride
 
         if (yRowStride == width) {
             yBuffer.position(0)
@@ -1181,26 +1490,127 @@ class CameraStreamer(
             }
         }
 
+        val uvWidth = width shr 1
+        val uvHeight = height shr 1
+        val scratchStride = max(uvRowStride, vRowStride)
+        if (uRowScratch.size < scratchStride) {
+            uRowScratch = ByteArray(scratchStride)
+        }
+        if (vRowScratch.size < scratchStride) {
+            vRowScratch = ByteArray(scratchStride)
+        }
+        val uRow = uRowScratch
+        val vRow = vRowScratch
+        val uLimit = uBuffer.limit()
+        val vLimit = vBuffer.limit()
+
         var uvPosition = ySize
-        val uvWidth = width / 2
-        val uvHeight = height / 2
-        val uRow = ByteArray(uvRowStride)
-        val vRow = ByteArray(uvRowStride)
-        for (row in 0 until uvHeight) {
-            val rowStart = row * uvRowStride
-            val rowLength = minOf(uvRowStride, uBuffer.limit() - rowStart, vBuffer.limit() - rowStart)
-            uBuffer.position(rowStart)
-            vBuffer.position(rowStart)
-            uBuffer.get(uRow, 0, rowLength)
-            vBuffer.get(vRow, 0, rowLength)
-            for (col in 0 until uvWidth) {
-                val offset = col * uvPixelStride
-                out[uvPosition++] = vRow[offset]
-                out[uvPosition++] = uRow[offset]
+        if (uvPixelStride == 2 && vPixelStride == 2 && uvRowStride == vRowStride) {
+            val rowSpan = uvWidth shl 1
+            for (row in 0 until uvHeight) {
+                val rowStart = row * uvRowStride
+                val uLen = minOf(uvRowStride, uLimit - rowStart)
+                val vLen = minOf(vRowStride, vLimit - rowStart)
+                if (uLen <= 0 || vLen <= 0) break
+                uBuffer.position(rowStart)
+                vBuffer.position(rowStart)
+                uBuffer.get(uRow, 0, uLen)
+                vBuffer.get(vRow, 0, vLen)
+                val maxOffset = minOf(rowSpan - 1, uLen, vLen)
+                var offset = 0
+                while (offset < maxOffset) {
+                    out[uvPosition++] = vRow[offset]
+                    out[uvPosition++] = uRow[offset]
+                    offset += 2
+                }
+            }
+        } else if (uvPixelStride == 1 && vPixelStride == 1) {
+            for (row in 0 until uvHeight) {
+                val uStart = row * uvRowStride
+                val vStart = row * vRowStride
+                val uLen = minOf(uvWidth, uLimit - uStart)
+                val vLen = minOf(uvWidth, vLimit - vStart)
+                if (uLen <= 0 || vLen <= 0) break
+                uBuffer.position(uStart)
+                vBuffer.position(vStart)
+                uBuffer.get(uRow, 0, uLen)
+                vBuffer.get(vRow, 0, vLen)
+                val cols = minOf(uvWidth, uLen, vLen)
+                for (col in 0 until cols) {
+                    out[uvPosition++] = vRow[col]
+                    out[uvPosition++] = uRow[col]
+                }
+            }
+        } else {
+            for (row in 0 until uvHeight) {
+                val uStart = row * uvRowStride
+                val vStart = row * vRowStride
+                val uLen = minOf(uvRowStride, uLimit - uStart)
+                val vLen = minOf(vRowStride, vLimit - vStart)
+                if (uLen <= 0 || vLen <= 0) break
+                uBuffer.position(uStart)
+                vBuffer.position(vStart)
+                uBuffer.get(uRow, 0, uLen)
+                vBuffer.get(vRow, 0, vLen)
+                for (col in 0 until uvWidth) {
+                    val vOff = col * vPixelStride
+                    val uOff = col * uvPixelStride
+                    if (vOff >= vLen || uOff >= uLen) break
+                    out[uvPosition++] = vRow[vOff]
+                    out[uvPosition++] = uRow[uOff]
+                }
             }
         }
 
         return out
+    }
+
+    private fun rotateNv21By90(src: ByteArray, dst: ByteArray, srcW: Int, srcH: Int) {
+        val ySize = srcW * srcH
+        var dstIdx = 0
+        for (x in 0 until srcW) {
+            var srcIdx = (srcH - 1) * srcW + x
+            for (i in 0 until srcH) {
+                dst[dstIdx++] = src[srcIdx]
+                srcIdx -= srcW
+            }
+        }
+
+        val halfW = srcW shr 1
+        val halfH = srcH shr 1
+        var uvDstIdx = ySize
+        for (cx in 0 until halfW) {
+            var uvSrcIdx = ySize + (halfH - 1) * srcW + (cx shl 1)
+            for (i in 0 until halfH) {
+                dst[uvDstIdx++] = src[uvSrcIdx]
+                dst[uvDstIdx++] = src[uvSrcIdx + 1]
+                uvSrcIdx -= srcW
+            }
+        }
+    }
+
+    private fun rotateNv21By270(src: ByteArray, dst: ByteArray, srcW: Int, srcH: Int) {
+        val ySize = srcW * srcH
+        var dstIdx = 0
+        for (x in srcW - 1 downTo 0) {
+            var srcIdx = x
+            for (i in 0 until srcH) {
+                dst[dstIdx++] = src[srcIdx]
+                srcIdx += srcW
+            }
+        }
+
+        val halfW = srcW shr 1
+        val halfH = srcH shr 1
+        var uvDstIdx = ySize
+        for (cx in halfW - 1 downTo 0) {
+            var uvSrcIdx = ySize + (cx shl 1)
+            for (i in 0 until halfH) {
+                dst[uvDstIdx++] = src[uvSrcIdx]
+                dst[uvDstIdx++] = src[uvSrcIdx + 1]
+                uvSrcIdx += srcW
+            }
+        }
     }
 
     private fun rotateNv21By180InPlace(nv21: ByteArray, width: Int, height: Int) {
@@ -1297,9 +1707,10 @@ class CameraStreamer(
                     overlayTimeFormat.format(Date())
                 }
                 val overlayStartedAtMs = SystemClock.elapsedRealtime()
-                overlayRenderer.draw(
+                overlayRenderer.drawOnCanvas(
                     canvas = canvas,
-                    background = mutableBitmap,
+                    frameWidth = mutableBitmap.width,
+                    frameHeight = mutableBitmap.height,
                     timestamp = timestamp,
                     status = overlayStatus
                 )
@@ -1312,7 +1723,7 @@ class CameraStreamer(
             val encoded = ByteArrayOutputStream().use { output ->
                 targetBitmap.compress(
                     Bitmap.CompressFormat.JPEG,
-                    jpegQuality.coerceIn(25, 92),
+                    jpegQuality.coerceIn(30, 98),
                     output
                 )
                 output.toByteArray()
@@ -1340,17 +1751,8 @@ class CameraStreamer(
         val width = config.outputSize.width
         val height = config.outputSize.height
         val bitrate = calculateBitrate(width, height, config.targetFps, config.streamQuality)
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-            setInteger(MediaFormat.KEY_FRAME_RATE, config.targetFps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
-        }
-
-        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val codec = configureVideoEncoderCodec(width, height, config.targetFps, bitrate)
         videoEncoder = codec
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         encoderInputSurface = codec.createInputSurface()
         codec.start()
         encoderRunning.set(true)
@@ -1358,6 +1760,49 @@ class CameraStreamer(
             executor.execute { drainVideoEncoder(codec) }
         }
         onStatus("H.264 encoder ready (${bitrate / 1_000_000.0} Mbps)")
+    }
+
+    private fun configureVideoEncoderCodec(
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrate: Int
+    ): MediaCodec {
+        val lowLatencyFormat = createVideoEncoderFormat(width, height, fps, bitrate, lowLatencyHints = true)
+        val primaryCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        return try {
+            primaryCodec.configure(lowLatencyFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            primaryCodec
+        } catch (_: Exception) {
+            runCatching { primaryCodec.release() }
+            val fallbackFormat = createVideoEncoderFormat(width, height, fps, bitrate, lowLatencyHints = false)
+            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+                configure(fallbackFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            }
+        }
+    }
+
+    private fun createVideoEncoderFormat(
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrate: Int,
+        lowLatencyHints: Boolean
+    ): MediaFormat {
+        return MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+            if (lowLatencyHints) {
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setInteger(MediaFormat.KEY_LATENCY, 1)
+                }
+            }
+        }
     }
 
     private fun updateVideoEncoderBitrate(config: CameraStreamConfig) {
@@ -1511,10 +1956,30 @@ class CameraStreamer(
     }
 
     private fun calculateBitrate(width: Int, height: Int, fps: Int, quality: Int): Int {
-        val normalized = quality.coerceIn(30, 95)
-        val base = width.toLong() * height.toLong() * fps.toLong()
-        val scale = 0.18 + (normalized.toDouble() / 100.0) * 0.48
-        val bitrate = (base * scale).toInt()
-        return bitrate.coerceIn(700_000, 8_000_000)
+        val safeFps = fps.coerceAtLeast(1)
+        val effectiveFps = when {
+            safeFps <= 30 -> safeFps.toDouble()
+            safeFps <= 60 -> 30.0 + (safeFps - 30) * 0.65
+            else -> 49.5 + (safeFps - 60) * 0.45
+        }
+        val tier = StreamQualityTier.fromPercent(quality)
+        val bitsPerPixelFrame = when (tier) {
+            StreamQualityTier.LOW -> 0.055
+            StreamQualityTier.MEDIUM -> 0.100
+            StreamQualityTier.HIGH -> 0.165
+        }
+        val pixelCount = width.toLong() * height.toLong()
+        val resolutionEfficiency = if (pixelCount > 2_073_600L) {
+            (2_073_600.0 / pixelCount.toDouble()).pow(0.25)
+        } else {
+            1.0
+        }
+        val bitrate = (pixelCount.toDouble() * effectiveFps * bitsPerPixelFrame * resolutionEfficiency).toLong()
+        return bitrate.coerceIn(800_000L, 20_000_000L).toInt()
+    }
+
+    private companion object {
+        const val TAP_TO_FOCUS_RESET_DELAY_MS = 2_500L
+        val EMPTY_METERING_REGIONS = arrayOf(MeteringRectangle(0, 0, 0, 0, 0))
     }
 }
